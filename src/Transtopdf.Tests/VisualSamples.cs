@@ -22,6 +22,7 @@ internal static class VisualSamples
         "S5" => BuildS5HeaderTocLinks(),
         "S6" => BuildS6LongDocument(),
         "S7" => BuildS7TextBoxes(),
+        "S8" => BuildS8Footnotes(),
         _ => throw new ArgumentOutOfRangeException(nameof(sampleId), sampleId, "未知样本编号。"),
     };
 
@@ -470,5 +471,37 @@ internal static class VisualSamples
             <w:p><w:r><w:t>正文末段：浮动对象之后的段落继续按正常页边距排版，用于确认浮动定位不会挤占正文流。</w:t></w:r></w:p>
             """;
         return RawDocx.Build(body);
+    }
+
+    // ---------------- S8：脚注与尾注 ----------------
+
+    private static MemoryStream BuildS8Footnotes()
+    {
+        const string body = """
+            <w:p><w:r><w:rPr><w:b/><w:sz w:val="32"/></w:rPr><w:t>综合验收样本八：脚注与尾注</w:t></w:r></w:p>
+            <w:p><w:r><w:t>本节演示脚注引用在正文中的上标编号</w:t></w:r><w:r><w:footnoteReference w:id="2"/></w:r><w:r><w:t>，以及页面底部脚注区的短分隔线与编号占位。</w:t></w:r></w:p>
+            <w:p><w:r><w:t>第二处脚注引用</w:t></w:r><w:r><w:footnoteReference w:id="3"/></w:r><w:r><w:t>用于验证同一页多条脚注按引用顺序堆叠，且脚注区不会侵占正文行。</w:t></w:r></w:p>
+            <w:p><w:r><w:t>尾注引用</w:t></w:r><w:r><w:endnoteReference w:id="2"/></w:r><w:r><w:t>的内容将出现在文末独立成页，编号采用小写罗马数字。</w:t></w:r></w:p>
+            <w:p><w:r><w:t>正文末段：脚注区高度参与分页判断，尾注页会补齐页眉页脚与页码域。</w:t></w:r></w:p>
+            """;
+
+        const string decl = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>";
+        const string ns = RawDocx.NoteNamespaces;
+        string footnotes = decl + $"<w:footnotes {ns}>" +
+            "<w:footnote w:type=\"separator\" w:id=\"-1\"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>" +
+            "<w:footnote w:type=\"continuationSeparator\" w:id=\"0\"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>" +
+            "<w:footnote w:id=\"2\"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t xml:space=\"preserve\"> 脚注一：用于验证页面底部脚注区分隔线、编号占位与正文分页预留。</w:t></w:r></w:p></w:footnote>" +
+            "<w:footnote w:id=\"3\"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t xml:space=\"preserve\"> 脚注二：用于验证同一页多条脚注按引用顺序堆叠，且编号连续。</w:t></w:r></w:p></w:footnote>" +
+            "</w:footnotes>";
+        string endnotes = decl + $"<w:endnotes {ns}>" +
+            "<w:endnote w:type=\"separator\" w:id=\"-1\"><w:p><w:r><w:separator/></w:r></w:p></w:endnote>" +
+            "<w:endnote w:type=\"continuationSeparator\" w:id=\"0\"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:endnote>" +
+            "<w:endnote w:id=\"2\"><w:p><w:r><w:endnoteRef/></w:r><w:r><w:t xml:space=\"preserve\"> 尾注一：采用 lowerRoman 编号格式，位于文末独立成页。</w:t></w:r></w:p></w:endnote>" +
+            "</w:endnotes>";
+        string settings = decl + $"<w:settings {ns}>" +
+            "<w:footnotePr><w:numFmt w:val=\"decimal\"/><w:numStart w:val=\"1\"/></w:footnotePr>" +
+            "<w:endnotePr><w:numFmt w:val=\"lowerRoman\"/><w:numStart w:val=\"1\"/></w:endnotePr>" +
+            "</w:settings>";
+        return RawDocx.Build(body, footnotesXml: footnotes, endnotesXml: endnotes, settingsXml: settings);
     }
 }

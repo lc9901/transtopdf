@@ -35,8 +35,30 @@ internal sealed class RunProperties
     public bool Italic { get; set; }
     public bool Underline { get; set; }
     public bool Strike { get; set; }
+    public bool Superscript { get; set; }
     public PdfColor? Color { get; set; }
     public double CharacterSpacing { get; set; }
+}
+
+/// <summary>脚注/尾注编号格式与起始、重启规则（来自 settings.xml 的 footnotePr / endnotePr）。</summary>
+internal sealed class NoteSettings
+{
+    public string FootnoteNumberFormat { get; set; } = "decimal";
+    public string EndnoteNumberFormat { get; set; } = "lowerRoman";
+    public int FootnoteStart { get; set; } = 1;
+    public int EndnoteStart { get; set; } = 1;
+    public string FootnoteRestart { get; set; } = "continuous";
+    public string EndnoteRestart { get; set; } = "continuous";
+}
+
+/// <summary>单条脚注/尾注内容；IsSeparator/IsContinuationSeparator 对应 Word 的特殊分隔注（不按正文渲染）。</summary>
+internal sealed class NoteModel
+{
+    public int Id { get; init; }
+    public bool IsEndnote { get; init; }
+    public bool IsSeparator { get; init; }
+    public bool IsContinuationSeparator { get; init; }
+    public List<BlockNode> Blocks { get; init; } = new();
 }
 
 internal sealed record NumberingRef(int NumId, int LevelIndex);
@@ -96,6 +118,15 @@ internal sealed record HyperlinkNode(string? Uri, string? Anchor, List<InlineNod
 
 /// <summary>书签起点（w:bookmarkStart）；布局阶段记录所在页与纵向位置，作为内部链接目标。</summary>
 internal sealed record BookmarkNode(string Name) : InlineNode;
+
+/// <summary>
+/// 脚注/尾注引用（w:footnoteReference / w:endnoteReference）：Id 指向 footnotes.xml / endnotes.xml 中的注；
+/// 编号由布局前的文档序预扫描统一分配，布局时渲染为上标并登记到所在页的注区。
+/// </summary>
+internal sealed record NoteReferenceNode(int Id, bool IsEndnote, RunProperties Properties) : InlineNode;
+
+/// <summary>脚注/尾注内容起始处的编号占位（w:footnoteRef / w:endnoteRef），渲染为对应注编号的上标。</summary>
+internal sealed record NoteMarkerNode(bool IsEndnote, RunProperties Properties) : InlineNode;
 
 /// <summary>不受支持的图形/对象占位标记，按 ConversionOptions.ImageFallback 处理。</summary>
 internal sealed record UnsupportedObjectNode(string Kind) : InlineNode;
@@ -218,6 +249,9 @@ internal sealed class DocumentModel
     public required StyleSheet Styles { get; init; }
     public required NumberingModel Numbering { get; init; }
     public required Dictionary<string, HeaderFooterModel> HeaderFooters { get; init; }
+    public required Dictionary<int, NoteModel> Footnotes { get; init; }
+    public required Dictionary<int, NoteModel> Endnotes { get; init; }
+    public required NoteSettings Notes { get; init; }
     public bool EvenAndOddHeaders { get; init; }
     public double DefaultTabStop { get; init; } = 36;
 }

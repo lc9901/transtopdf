@@ -5,21 +5,21 @@
 | 阶段 | 状态 | 说明 |
 |---|---|---|
 | 阶段 0：规则与工程底座 | **已完成** | `.ai/` 规则、同步脚本、README、`doc/` 三份文档、`src/` 六项目骨架齐备；`SourceLink 8.0.0` 下 6 项目 `dotnet build -c Release` 全部成功（2 条无 Git 仓库警告属预期） |
-| 阶段 1：DOCX → PDF 可用 | **进行中** | 1.1–1.4 已完成；1.5 完成文本框（DrawingML `wps:txbx` / VML `v:textbox`）递归布局与 `wp:anchor` 浮动图片/文本框绝对定位，修正 `lineRule="atLeast"` 与 VML 长度单位换算，新增 S7 视觉基线；51/51 测试通过；下一步 1.6 脚注尾注/分栏/文字环绕等 |
+| 阶段 1：DOCX → PDF 可用 | **进行中** | 1.1–1.6 已完成；1.6 完成脚注与尾注（上标编号、页底脚注区预留、文末尾注页、编号格式与起始值），并修复表格单元格末行文字被浮点边界误截断的问题；新增 S8 视觉基线；61/61 测试通过；下一步 1.7 分栏/文字环绕/`docGrid`/CFF/表格行拆分 |
 | 阶段 2：PPTX → PDF | 未开始 | DOCX 达基线后启动 |
 | 阶段 3：XLSX → PDF | 未开始 | DOCX 达基线后启动 |
 
 ## 下一步
 
-1. 阶段 1.6 脚注尾注：`DocxParser.Parse` 读取 `FootnotesPart`/`EndnotesPart` 写入 `DocumentModel` 新字典；`ContentParser.ParseRun` 解析 `w:footnoteReference`/`w:endnoteReference` 产出 `FootnoteReferenceNode`（Inlines 上标编号）；`LayoutEngine.LayoutParagraph` 在行内含引用时记录当前页脚注集合并按脚注区高度扣减 `contentBottom`，`BuildPages` 末尾在页底绘制分隔线与脚注块。
-2. 分栏：`SectionModel` 增加 `ColumnCount`/`ColumnSpacing` 读取 `w:cols`；`LayoutEngine.BuildPages` 按栏宽与栏间距拆分 `contentWidth` 并在块级流中切换栏，栏满换栏、全部栏满换页。
-3. 文字环绕：`AnchorPosition` 增加 `WrapMode`（none/square/topAndBottom）与 `behindDoc`；`LayoutEngine.SplitLines` 依据当前页活动浮动矩形收缩行可用宽度，`RenderAnchoredPiece` 按 `behindDoc` 提前或延后绘制。
-4. `docGrid` 行网格吸附：`SectionModel` 读取 `w:docGrid@type/linePitch`，`LayoutEngine` 对 `auto` 行距按网格向上取整以贴近 Word 行高。
-5. CFF/OTF 子集化：`TrueTypeFont.Parse` 支持 CFF/`CFF ` 表轮廓与 CID 映射；`PdfWriter` 对 CFF 输出 `/FontFile3 /Subtype /CIDFontType0C`。
-6. 表格行拆分：`TableLayout.LayoutTable` 在行高超过页面可用高度且未设 `cantSplit` 时按行内段落行切分续页。
-7. 用真实 Word 样本替换 `VisualSamples` 的合成 S1–S7 并重新生成 `tests/baselines/` 基线（比对流程与阈值不变，基线更新需在变更记录注明样本来源）。
-8. 图片可选格式（BMP/GIF/TIFF/WEBP）与 EMF/WMF：当前统一走 `ImageFallbackPolicy`，后续可接 SkiaSharp 解码附属包。
-9. 中文字体来源按 D8：宿主系统字体 + `ConversionOptions.FontDirectories`；开源 CJK 附属包待定。
+1. 阶段 1.7 分栏：`SectionModel` 增加 `ColumnCount`/`ColumnSpacing` 读取 `w:cols`；`LayoutEngine.BuildPages` 按栏宽与栏间距拆分 `contentWidth` 并在块级流中切换栏，栏满换栏、全部栏满换页。
+2. 文字环绕：`AnchorPosition` 增加 `WrapMode`（none/square/topAndBottom）与 `behindDoc`；`LayoutEngine.SplitLines` 依据当前页活动浮动矩形收缩行可用宽度，`RenderAnchoredPiece` 按 `behindDoc` 提前或延后绘制。
+3. `docGrid` 行网格吸附：`SectionModel` 读取 `w:docGrid@type/linePitch`，`LayoutEngine` 对 `auto` 行距按网格向上取整以贴近 Word 行高。
+4. CFF/OTF 子集化：`TrueTypeFont.Parse` 支持 CFF/`CFF ` 表轮廓与 CID 映射；`PdfWriter` 对 CFF 输出 `/FontFile3 /Subtype /CIDFontType0C`。
+5. 表格行拆分：`TableLayout.LayoutTable` 在行高超过页面可用高度且未设 `cantSplit` 时按行内段落行切分续页。
+6. 用真实 Word 样本替换 `VisualSamples` 的合成 S1–S8 并重新生成 `tests/baselines/` 基线（比对流程与阈值不变，基线更新需在变更记录注明样本来源）。
+7. 图片可选格式（BMP/GIF/TIFF/WEBP）与 EMF/WMF：当前统一走 `ImageFallbackPolicy`，后续可接 SkiaSharp 解码附属包。
+8. 中文字体来源按 D8：宿主系统字体 + `ConversionOptions.FontDirectories`；开源 CJK 附属包待定。
+9. 脚注/尾注编号重启规则（`numRestart` ≠ `continuous`）当前仅记告警并按全文连续编号；尾注定位（`w:endnotePr` 的 `pos`）仍固定为文末单独成页。
 
 ## 变更记录
 
@@ -37,13 +37,15 @@
 - 2026-12-27：阶段 1.4 落地：①超链接与书签注释：Core 新增 `PdfLinkAnnotation`/`PdfDestination`/`LinkUriPolicy`（http/https/mailto 白名单）；`Model` 新增 `HyperlinkNode`/`BookmarkNode`；解析层引入 `ParseContext` 统一解析各 part 的图片与超链接关系，`w:hyperlink` 外部 `r:id`/内部 `w:anchor` 与 `w:bookmarkStart` 产出 IR；布局按行合并链接矩形并在全部页面排完后解析书签落点（页索引 + 行顶 PDF y），生成每页注释；写入器为页面预留对象号后输出 `/Annots /Subtype /Link`（外部 `/A /URI`，内部 `/Dest [page /XYZ x y null]`）并二次校验协议；②`a:srcRect` 与 VML crop 裁剪：`ImageCrop` + 写入器裁剪路径 `re W n`；③新增 `LinkAnnotationTests`（5 项）、`AlternateContentTests`（2 项）、`ImageCropTests`（3 项）、`VisualRegressionTests`（S1–S5 150 DPI 像素基线 + S6 长文档，6 项）；S6 实测 109 页 / PDF 131,695 B / 抽取 172,284 字符；S1 字体流压缩 25,310 B（解压 256,976 B，原 `simhei.ttf` 9,745,792 B）；基线页图入库 `tests/baselines/`。`dotnet build -c Release` 6 项目成功（2 条无远程 SourceLink 警告），`dotnet test -c Release` 42/42 通过。同步更新 `doc/01`（D13/D14）、`doc/02`、`doc/03`。
 
 - 2026-12-27：阶段 1.5 落地文本框与浮动定位：①`Model` 新增 `AnchorPosition`/`TextBoxNode`，`ImageNode` 增加 `Anchor`；`ContentParser` 解析 DrawingML `wps:txbx` 与 VML `v:textbox`（尺寸、`bodyPr`/`inset` 内边距、`spPr`/`fillcolor`/`stroked` 填充描边、VML `mso-position-*-relative` 锚点），`wp:anchor` 读取 `positionH`/`positionV` 的 `relativeFrom`、`posOffset` 与 `align`；②修复 VML `style` 带单位长度（如 `72pt`）此前解析失败回落默认尺寸的问题；③`LayoutEngine` 浮动对象不占正文流宽度与行高，按页面/页边距/栏/字符/段落基准换算绝对坐标；文本框按内边距递归调用 `LayoutParagraph`/`LayoutTable`（不分页，超出边界截断并告警），内联文本框作为行内原子对象参与换行与行高；④新增 `TextBoxTests`（4 项）、`FloatingObjectTests`（2 项）、`RawDocx` 最小包构造器与 S7 视觉样本基线 `tests/baselines/S7-p1.png`；S7 实测 1 页 / PDF 20,957 B / 字体流压缩 16,700 B（解压 231,420 B）。`dotnet build -c Release` 6 项目成功，`dotnet test -c Release` 51/51 通过。同步更新 `doc/02`、`doc/03`、`README.md`。
+- 2026-12-27：阶段 1.6 落地脚注与尾注：①`Model` 新增 `NoteSettings`/`NoteModel`/`NoteReferenceNode`/`NoteMarkerNode` 与 `RunProperties.Superscript`，`StyleResolver.ResolvedRun` 同步；`DocxParser` 读取 `footnotes.xml`/`endnotes.xml`/`settings.xml`（`numFmt`/`numStart`/`numRestart`），`ContentParser` 解析 `w:footnoteReference`/`w:endnoteReference` 与注内 `w:footnoteRef`/`w:endnoteRef`；新增 `NoteFormatter` 覆盖 decimal/decimalZero/lowerRoman/upperRoman/lowerLetter/upperLetter/chineseCounting/none。②布局文档序预扫描分配连续编号，上标按 65% 字号 + 抬高基线排版；脚注登记到所在页并测量脚注区高度，`LayoutParagraph`/`LayoutTable` 在分页判断中扣减预留高度，页底绘制短分隔线并按引用顺序堆叠注文；尾注在文末另起新页，补页眉页脚。③修复尾注被误登记进页底脚注区导致重复渲染的问题。④新增 `FootnoteTests`（9 项）、扩展 `RawDocx` 支持注部件与 settings、新增 S8 视觉样本与 `S8-p1/p2.png` 基线（2 页：正文+页底脚注区 / 尾注页）。`dotnet build -c Release` 6 项目成功，`dotnet test -c Release` 61/61 通过；`link-ai-rules.mjs --check` 退出码 0。
+- 2026-12-27：**视觉基线更新（D14）**：S2-p1/p2 因修复「表格单元格末行文字被严格 `>` 浮点边界误截断」（分页判断增加 0.01pt 容差）而重生成，属改进而非退化；S8-p1/p2 为新增样本基线。逐张人工核对过 S8 两页：第一页仅含两条脚注、第二页仅含尾注。其余样本基线内容未变（`git status` 仅显示 S2 两页与 S8 两页）。
 - 2026-12-27：真实文档实测修复行距 bug：WPS 导出的 `数字图书馆演示脚本.docx` 使用 `w:spacing w:line="285" w:lineRule="atLeast"`，解析层存为磅值 14.25 但布局层按倍数使用（10pt×1.2×14.25≈171pt），65 段被排成 22 页。新增 `LineSpacingAtLeast` 标记（`Model`/`StyleResolver`/`DocxParser`），布局改为：自动行距用倍数，`exact` 固定磅值，`atLeast` 取 `max(自然行高, 磅值)`；新增 2 项回归测试（atLeast 40 行 1 页内、exact 30pt 40 行跨页）。同一文档重转后为 2 页，44/44 测试通过。
 
 ## 待确认
 
 - 中文字体来源：默认宿主系统字体（已按 D8 采用），是否额外提供开源 CJK 字体附属包（SIL OFL）待后续决定，不阻塞编码。
 - 若 HarfBuzzSharp 15.0.0 在目标平台缺 native assets，需补对应 `HarfBuzzSharp.NativeAssets.*` 包（本机 win-x64 已实测通过）。
-- S1–S6 当前为 OpenXml SDK 合成样本（`VisualSamples`），是否有可提供的真实 Word 样本文档用于替换并重生成视觉基线（D14，不阻塞当前测试）。
+- S1–S8 当前为合成样本（`VisualSamples`，其中 S7/S8 借 `RawDocx` 拼装原始 XML），是否有可提供的真实 Word 样本文档用于替换并重生成视觉基线（D14，不阻塞当前测试）。
 
 ## 协作约定
 

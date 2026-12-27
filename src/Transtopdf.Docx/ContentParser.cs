@@ -215,8 +215,18 @@ internal static partial class DocxParser
                 result.Add(new RunNode(props, "-"));
             else if (child.Name == W + "softHyphen")
                 result.Add(new RunNode(props, "\u00AD"));
-            else if (child.Name == W + "sym" || child.Name == W + "footnoteReference" || child.Name == W + "endnoteReference")
-                continue; // 二期：符号与脚注尾注
+            else if (child.Name == W + "footnoteReference" || child.Name == W + "endnoteReference")
+            {
+                bool isEndnote = child.Name == W + "endnoteReference";
+                if (int.TryParse(Attr(child, "id"), NumberStyles.Integer, Inv, out int noteId) && noteId > 0)
+                    result.Add(new NoteReferenceNode(noteId, isEndnote, props));
+            }
+            else if (child.Name == W + "footnoteRef" || child.Name == W + "endnoteRef")
+            {
+                result.Add(new NoteMarkerNode(child.Name == W + "endnoteRef", props));
+            }
+            else if (child.Name == W + "sym")
+                continue; // 符号字体（Symbol/Wingdings）暂不支持
             else if (child.Name == W + "drawing")
                 result.AddRange(ParseDrawing(child, ctx));
             else if (child.Name == W + "pict")

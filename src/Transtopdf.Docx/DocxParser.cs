@@ -45,6 +45,14 @@ internal static partial class DocxParser
         bool evenAndOdd = settings?.Element(W + "evenAndOddHeaders") is not null;
         double defaultTabStop = TwipsToPt(Attr(settings?.Element(W + "defaultTabStop"), "val") ?? "720");
 
+        var noteSettings = ParseNoteSettings(settings);
+        var footnotes = ParseNotes(
+            mainPart.FootnotesPart ?? mainPart.GetPartsOfType<FootnotesPart>().FirstOrDefault(),
+            isEndnote: false, defaultTabStop, options);
+        var endnotes = ParseNotes(
+            mainPart.EndnotesPart ?? mainPart.GetPartsOfType<EndnotesPart>().FirstOrDefault(),
+            isEndnote: true, defaultTabStop, options);
+
         var mainContext = CreateParseContext(mainPart, defaultTabStop, options);
         var headerFooters = new Dictionary<string, HeaderFooterModel>(StringComparer.Ordinal);
         foreach (var part in mainPart.HeaderParts)
@@ -72,9 +80,76 @@ internal static partial class DocxParser
             Styles = styles,
             Numbering = numbering,
             HeaderFooters = headerFooters,
+            Footnotes = footnotes,
+            Endnotes = endnotes,
+            Notes = noteSettings,
             EvenAndOddHeaders = evenAndOdd,
             DefaultTabStop = defaultTabStop,
         };
+    }
+
+    /// <summary>读取 settings.xml 的 footnotePr / endnotePr：编号格式、起始值与重启规则。</summary>
+    private static NoteSettings ParseNoteSettings(XDocument? settings)
+    {
+        var result = new NoteSettings();
+        var root = settings?.Root;
+        if (root is null) return result;
+
+        static void Apply(XElement? pr, bool isEndnote, NoteSettings target)
+        {
+            if (pr is null) return;
+            string? fmt = Attr(pr.Element(W + "numFmt"), "val");
+            string? restart = Attr(pr.Element(W + "numRestart"), "val");
+            int? start = int.TryParse(Attr(pr.Element(W + "numStart"), "val"),
+                NumberStyles.Integer, Inv, out int s) ? s : null;
+            if (isEndnote)
+            {
+                if (!string.IsNullOrWhiteSpace(fmt)) target.EndnoteNumberFormat = fmt;
+                if (!string.IsNullOrWhiteSpace(restart)) target.EndnoteRestart = restart;
+                if (start.HasValue) target.EndnoteStart = Math.Max(0, start.Value);
+            }
+            else
+            {
+                if (!string.IsNullOrWhiteSpace(fmt)) target.FootnoteNumberFormat = fmt;
+                if (!string.IsNullOrWhiteSpace(restart)) target.FootnoteRestart = restart;
+                if (start.HasValue) target.FootnoteStart = Math.Max(0, start.Value);
+            }
+        }
+
+        Apply(root.Element(W + "footnotePr"), isEndnote: false, result);
+        Apply(root.Element(W + "endnotePr"), isEndnote: true, result);
+        return result;
+    }
+
+    /// <summary>
+    /// 解析 footnotes.xml / endnotes.xml：按 w:id 建立注字典，内部块级流复用主解析逻辑，
+    /// 图片与超链接关系使用注部件自身的 ParseContext。编号为 -1/0 的 separator 与
+    /// continuationSeparator 保留标记但由布局阶段统一绘制分隔线。
+    /// </summary>
+    private static Dictionary<int, NoteModel> ParseNotes(
+        OpenXmlPart? part, bool isEndnote, double defaultTabStop, ConversionOptions options)
+    {
+        var result = new Dictionary<int, NoteModel>();
+        if (part is null) return result;
+        var root = LoadPart(part)?.Root;
+        if (root is null) return result;
+
+        var ctx = CreateParseContext(part, defaultTabStop, options);
+        string elementName = isEndnote ? "endnote" : "footnote";
+        foreach (var element in root.Elements(W + elementName))
+        {
+            if (!int.TryParse(Attr(element, "id"), NumberStyles.Integer, Inv, out int id)) continue;
+            string type = Attr(element, "type") ?? "";
+            result[id] = new NoteModel
+            {
+                Id = id,
+                IsEndnote = isEndnote,
+                IsSeparator = type == "separator",
+                IsContinuationSeparator = type == "continuationSeparator",
+                Blocks = ParseBlocks(element, ctx),
+            };
+        }
+        return result;
     }
 
     private static byte[] ReadBounded(Stream input, ConversionOptions options)
@@ -523,5 +598,7 @@ internal static partial class DocxParser
         if (rPr.Element(W + "spacing") is { } spacing &&
             double.TryParse(Attr(spacing, "val"), NumberStyles.Float, Inv, out double sp))
             target.CharacterSpacing = sp / 20.0;
+        if (rPr.Element(W + "vertAlign") is { } vertAlign)
+            target.Superscript = Attr(vertAlign, "val") == "superscript";
     }
 }

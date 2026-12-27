@@ -10,6 +10,7 @@ internal sealed class ResolvedRun
     public bool Italic { get; set; }
     public bool Underline { get; set; }
     public bool Strike { get; set; }
+    public bool Superscript { get; set; }
     public PdfColor Color { get; set; } = PdfColor.Black;
     public double CharacterSpacing { get; set; }
 
@@ -21,6 +22,7 @@ internal sealed class ResolvedRun
         Italic = Italic,
         Underline = Underline,
         Strike = Strike,
+        Superscript = Superscript,
         Color = Color,
         CharacterSpacing = CharacterSpacing,
     };
@@ -183,6 +185,7 @@ internal sealed class StyleResolver
         if (delta.Italic) target.Italic = true;
         if (delta.Underline) target.Underline = true;
         if (delta.Strike) target.Strike = true;
+        if (delta.Superscript) target.Superscript = true;
         if (delta.Color.HasValue) target.Color = delta.Color.Value;
         if (delta.CharacterSpacing != 0) target.CharacterSpacing = delta.CharacterSpacing;
     }

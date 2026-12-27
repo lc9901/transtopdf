@@ -6,9 +6,13 @@ namespace Transtopdf.Tests;
 /// <summary>
 /// 构造最小可用 DOCX 包（[Content_Types].xml + _rels/.rels + word/document.xml），
 /// 用于直接写入 DrawingML 文本框、VML textbox、wp:anchor 等 OpenXml SDK 强类型不易拼装的 XML。
+/// 可选附加 word/footnotes.xml、word/endnotes.xml、word/settings.xml 及对应关系，
+/// 供脚注/尾注解析测试使用；参数为对应 XML 部件的完整文本（含根节点）。
 /// </summary>
 internal static class RawDocx
 {
+    private const string W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    private const string RelNs = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
     private const string Namespaces =
         "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" " +
         "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" " +
@@ -20,7 +24,8 @@ internal static class RawDocx
         "xmlns:w10=\"urn:schemas-microsoft-com:office:word\" " +
         "xmlns:wp14=\"http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing\"";
 
-    public static MemoryStream Build(string bodyXml)
+    public static MemoryStream Build(string bodyXml, string? footnotesXml = null,
+        string? endnotesXml = null, string? settingsXml = null)
     {
         string documentXml =
             "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>" +
@@ -30,14 +35,23 @@ internal static class RawDocx
             "w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr>" +
             "</w:body></w:document>";
 
-        const string contentTypes =
+        var contentTypes = new StringBuilder(
             "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>" +
             "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">" +
             "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>" +
             "<Default Extension=\"xml\" ContentType=\"application/xml\"/>" +
             "<Override PartName=\"/word/document.xml\" " +
-            "ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>" +
-            "</Types>";
+            "ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>");
+        if (footnotesXml is not null)
+            contentTypes.Append("<Override PartName=\"/word/footnotes.xml\" ContentType=\"" +
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml\"/>");
+        if (endnotesXml is not null)
+            contentTypes.Append("<Override PartName=\"/word/endnotes.xml\" ContentType=\"" +
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.endnotes+xml\"/>");
+        if (settingsXml is not null)
+            contentTypes.Append("<Override PartName=\"/word/settings.xml\" ContentType=\"" +
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml\"/>");
+        contentTypes.Append("</Types>");
 
         const string rootRels =
             "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>" +
@@ -47,16 +61,39 @@ internal static class RawDocx
             "Target=\"word/document.xml\"/>" +
             "</Relationships>";
 
+        var documentRels = new StringBuilder(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>" +
+            "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">");
+        int rid = 1;
+        void AddRel(string part, string type)
+        {
+            documentRels.Append($"<Relationship Id=\"rId{rid++}\" Type=\"{RelNs}/{type}\" Target=\"{part}\"/>");
+        }
+        if (footnotesXml is not null) AddRel("footnotes.xml", "footnotes");
+        if (endnotesXml is not null) AddRel("endnotes.xml", "endnotes");
+        if (settingsXml is not null) AddRel("settings.xml", "settings");
+        documentRels.Append("</Relationships>");
+
         var stream = new MemoryStream();
         using (var zip = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true))
         {
-            WriteEntry(zip, "[Content_Types].xml", contentTypes);
+            WriteEntry(zip, "[Content_Types].xml", contentTypes.ToString());
             WriteEntry(zip, "_rels/.rels", rootRels);
             WriteEntry(zip, "word/document.xml", documentXml);
+            if (footnotesXml is not null) WriteEntry(zip, "word/footnotes.xml", footnotesXml);
+            if (endnotesXml is not null) WriteEntry(zip, "word/endnotes.xml", endnotesXml);
+            if (settingsXml is not null) WriteEntry(zip, "word/settings.xml", settingsXml);
+            if (footnotesXml is not null || endnotesXml is not null || settingsXml is not null)
+                WriteEntry(zip, "word/_rels/document.xml.rels", documentRels.ToString());
         }
         stream.Position = 0;
         return stream;
     }
+
+    /// <summary>脚注/尾注部件根节点通用命名空间声明（含 w/r）。</summary>
+    public const string NoteNamespaces =
+        "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" " +
+        "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"";
 
     private static void WriteEntry(ZipArchive zip, string name, string content)
     {

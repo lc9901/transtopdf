@@ -29,6 +29,20 @@ internal sealed partial class LayoutEngine
     private readonly Dictionary<string, (int PageIndex, double Top) > _bookmarks = new(StringComparer.Ordinal);
     private List<List<PdfLinkAnnotation>> _pageAnnotations = new();
 
+    // 脚注/尾注：编号由文档序预扫描一次分配给每个引用节点实例；
+    // _suppressNotes 用于页眉页脚与注内容渲染时不响应正文脚注引用；
+    // _renderingNotes/_currentNoteRenderNumber 用于注内容渲染时的编号与分页判断。
+    private readonly Dictionary<NoteReferenceNode, int> _noteNumbers =
+        new(ReferenceEqualityComparer.Instance);
+    private readonly List<(int Id, int Number)> _endnoteOrder = new();
+    private int _currentNoteRenderNumber;
+    private bool _suppressNotes;
+    private bool _renderingNotes;
+
+    /// <summary>脚注区与尾注区的短分隔线上下留白（pt）。</summary>
+    private const double NoteSeparatorLead = 8;
+    private const double NoteSeparatorGap = 4;
+
     public LayoutEngine(DocumentModel model, ConversionOptions options, FontResolver fonts)
     {
         _model = model;
@@ -42,6 +56,7 @@ internal sealed partial class LayoutEngine
 
     public IReadOnlyList<PdfPage> Layout()
     {
+        AssignNoteNumbers();
         // 两遍布局：第一遍确定总页数，第二遍使正文与页眉页脚中的 NUMPAGES 均准确
         BuildPages(0);
         int total = _pages.Count;
@@ -70,6 +85,8 @@ internal sealed partial class LayoutEngine
         _fontCache.Clear();
         _warnings.Clear();
         _numbering = new NumberingFormatter(_model.Numbering);
+        if (_model.Notes.FootnoteRestart != "continuous" || _model.Notes.EndnoteRestart != "continuous")
+            _warnings.Add("脚注/尾注编号重启规则暂仅支持 continuous，已按全文连续编号。");
 
         int nextPageNumber = 1;
         for (int s = 0; s < _model.Sections.Count; s++)
@@ -101,12 +118,18 @@ internal sealed partial class LayoutEngine
             RenderHeadersAndFooters(section, s, knownTotalPages > 0 ? knownTotalPages : _pages.Count);
         }
 
+        if (_endnoteOrder.Count > 0)
+            RenderEndnotes(_model.Sections[^1]);
+        RenderPageFootnotes();
         FinalizeAnnotations();
     }
 
     private void NewPage(SectionModel section, int sectionIndex, int pageNumber)
     {
-        _pages.Add(new PageBuilder(section.PageWidth, section.PageHeight));
+        double contentLeft = section.MarginLeft + section.Gutter;
+        double contentWidth = Math.Max(20, section.PageWidth - section.MarginLeft - section.MarginRight);
+        double contentBottom = section.PageHeight - section.MarginBottom;
+        _pages.Add(new PageBuilder(section.PageWidth, section.PageHeight, contentLeft, contentWidth, contentBottom));
         _pageSectionIndex.Add(sectionIndex);
         _pageNumbers.Add(pageNumber);
         _currentPageIndex = _pages.Count - 1;
@@ -151,6 +174,12 @@ internal sealed partial class LayoutEngine
     private sealed record PendingLink(
         double Left, double Right, double Top, double Bottom, string? Uri, string? Anchor);
 
+    /// <summary>脚注/尾注引用片段的登记信息：注 id、类别与预分配的编号。</summary>
+    private sealed record NoteRefInfo(int Id, bool IsEndnote, int Number);
+
+    /// <summary>已登记到某页脚注区的注：模型 + 引用编号。</summary>
+    private sealed record PageNote(int Id, bool IsEndnote, int Number, NoteModel Model);
+
     private sealed class AtomicPiece
     {
         public string Text = "";
@@ -172,6 +201,7 @@ internal sealed partial class LayoutEngine
         public double TextBoxHeight;
         public LinkTarget? Link;
         public string? Bookmark;
+        public NoteRefInfo? Note;
     }
 
     private sealed class LayoutLine
@@ -244,6 +274,12 @@ internal sealed partial class LayoutEngine
             case BookmarkNode bookmark:
                 pieces.Add(new AtomicPiece { Bookmark = bookmark.Name, Run = paragraph.DefaultRun, Width = 0 });
                 break;
+            case NoteReferenceNode noteRef:
+                ExpandNoteReference(noteRef, paragraph, pieces, link);
+                break;
+            case NoteMarkerNode marker:
+                ExpandNoteMarker(marker, paragraph, pieces, link);
+                break;
             case ImageNode image:
                 pieces.Add(new AtomicPiece
                 {
@@ -275,6 +311,40 @@ internal sealed partial class LayoutEngine
         }
     }
 
+    /// <summary>脚注/尾注引用：按预分配编号生成上标片段，片段携带注信息供布局时登记到页脚注区。</summary>
+    private void ExpandNoteReference(NoteReferenceNode node, ResolvedParagraph paragraph,
+        List<AtomicPiece> pieces, LinkTarget? link)
+    {
+        if (_suppressNotes) return;
+        var models = node.IsEndnote ? _model.Endnotes : _model.Footnotes;
+        if (!_noteNumbers.TryGetValue(node, out int number) ||
+            !models.TryGetValue(node.Id, out var model) ||
+            model.IsSeparator || model.IsContinuationSeparator)
+        {
+            _warnings.Add($"脚注/尾注引用缺少对应内容：id={node.Id}。");
+            return;
+        }
+        string text = NoteFormatter.Format(number,
+            node.IsEndnote ? _model.Notes.EndnoteNumberFormat : _model.Notes.FootnoteNumberFormat);
+        if (text.Length == 0) return;
+        var run = _styles.ResolveRun(node.Properties, paragraph);
+        run.Superscript = true;
+        AddTextPieces(pieces, text, run, link, new NoteRefInfo(node.Id, node.IsEndnote, number));
+    }
+
+    /// <summary>注内容里的编号占位（w:footnoteRef / w:endnoteRef）：用当前正在渲染的注编号输出上标。</summary>
+    private void ExpandNoteMarker(NoteMarkerNode marker, ResolvedParagraph paragraph,
+        List<AtomicPiece> pieces, LinkTarget? link)
+    {
+        if (_currentNoteRenderNumber <= 0) return;
+        string text = NoteFormatter.Format(_currentNoteRenderNumber,
+            marker.IsEndnote ? _model.Notes.EndnoteNumberFormat : _model.Notes.FootnoteNumberFormat);
+        if (text.Length == 0) return;
+        var run = _styles.ResolveRun(marker.Properties, paragraph);
+        run.Superscript = true;
+        AddTextPieces(pieces, text, run, link);
+    }
+
     private void HandleUnsupported(UnsupportedObjectNode node, List<AtomicPiece> pieces, ResolvedRun run)
     {
         switch (_options.ImageFallback)
@@ -301,10 +371,12 @@ internal sealed partial class LayoutEngine
         }
     }
 
-    private void AddTextPieces(List<AtomicPiece> pieces, string text, ResolvedRun run, LinkTarget? link = null)
+    private void AddTextPieces(List<AtomicPiece> pieces, string text, ResolvedRun run,
+        LinkTarget? link = null, NoteRefInfo? note = null)
     {
         if (string.IsNullOrEmpty(text)) return;
         FontSource font = GetFont(run);
+        double drawSize = RunDrawSize(run);
 
         int i = 0;
         while (i < text.Length)
@@ -319,7 +391,8 @@ internal sealed partial class LayoutEngine
                 pieces.Add(new AtomicPiece
                 {
                     Text = token, Run = run, Glyphs = glyphs,
-                    Width = _fonts.MeasureWidth(glyphs, font, run.FontSize), IsSpace = true, Link = link,
+                    Width = _fonts.MeasureWidth(glyphs, font, drawSize), IsSpace = true, Link = link,
+                    Note = note,
                 });
                 continue;
             }
@@ -333,7 +406,7 @@ internal sealed partial class LayoutEngine
                 pieces.Add(new AtomicPiece
                 {
                     Text = token, Run = run, Glyphs = glyphs,
-                    Width = _fonts.MeasureWidth(glyphs, font, run.FontSize), Link = link,
+                    Width = _fonts.MeasureWidth(glyphs, font, drawSize), Link = link, Note = note,
                 });
                 continue;
             }
@@ -343,7 +416,7 @@ internal sealed partial class LayoutEngine
             pieces.Add(new AtomicPiece
             {
                 Text = single, Run = run, Glyphs = singleGlyphs,
-                Width = _fonts.MeasureWidth(singleGlyphs, font, run.FontSize), Link = link,
+                Width = _fonts.MeasureWidth(singleGlyphs, font, drawSize), Link = link, Note = note,
             });
             i++;
         }
@@ -351,6 +424,12 @@ internal sealed partial class LayoutEngine
 
     private static bool IsWordChar(char c)
         => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
+
+    /// <summary>上标按 65% 字号排版（与 Word 视觉一致），其余按原字号。</summary>
+    private static double RunDrawSize(ResolvedRun run) => run.Superscript ? run.FontSize * 0.65 : run.FontSize;
+
+    /// <summary>上标基线相对于行基线的抬升量（PDF 坐标向上为正）。</summary>
+    private static double SuperscriptRaise(ResolvedRun run) => run.Superscript ? run.FontSize * 0.33 : 0;
 
     /// <summary>自动行距返回倍数；exact/atLeast 为固定磅值下限，自然行高按单倍计算。</summary>
     private static double LineHeightMultiplier(ResolvedParagraph paragraph)
@@ -451,9 +530,9 @@ internal sealed partial class LayoutEngine
                 ? piece.ImageHeight
                 : piece.TextBox is not null
                     ? piece.TextBoxHeight
-                    : piece.Run.FontSize * 1.2 * LineHeightMultiplier(paragraph);
+                    : RunDrawSize(piece.Run) * 1.2 * LineHeightMultiplier(paragraph);
             lineHeight = Math.Max(lineHeight, pieceHeight);
-            maxFontSize = Math.Max(maxFontSize, piece.Run.FontSize);
+            maxFontSize = Math.Max(maxFontSize, RunDrawSize(piece.Run));
             current.HasImage |= piece.Image is not null || piece.TextBox is not null;
         }
 
@@ -519,15 +598,25 @@ internal sealed partial class LayoutEngine
                 : resolved.LineSpacingAtLeast
                     ? Math.Max(line.Height, resolved.LineSpacing)
                     : line.Height;
-            if (topY + lineHeight > contentBottom)
+            // 脚注区预留：仅正文流（allowPageBreak=true）参与，表格行/文本框由各自逻辑扣除
+            bool reserveNotes = allowPageBreak && !_renderingNotes;
+            double addedNotes = reserveNotes ? MeasureAddedNoteHeight(line) : 0;
+            double reservedNotes = reserveNotes ? CurrentPage.NoteHeight : 0;
+            if (topY + lineHeight > contentBottom - reservedNotes - addedNotes + 0.01)
             {
                 if (!allowPageBreak)
                 {
                     _warnings.Add("内容超出当前可用区域（表格单元格或文本框），已截断。");
                     return contentBottom;
                 }
-                NextPage();
-                topY = section.MarginTop;
+                if (topY > section.MarginTop + 0.1)
+                {
+                    NextPage();
+                    topY = section.MarginTop;
+                    addedNotes = MeasureAddedNoteHeight(line);
+                }
+                if (topY + lineHeight > contentBottom - CurrentPage.NoteHeight - addedNotes + 0.01)
+                    _warnings.Add("脚注区域超出页面可用高度，已允许超出下边界。");
             }
 
             double lineX = contentLeft + leftIndent + (li == 0 ? resolved.FirstLineIndent : 0);
@@ -565,6 +654,8 @@ internal sealed partial class LayoutEngine
         // 合并同一行内字体/字号/颜色/装饰一致且位置连续的片段，避免逐字 BT/ET 导致文本抽取断行
         double? runX = null;
         double runWidth = 0;
+        double runBaselineY = 0;
+        double runDrawSize = 0;
         FontSource? runFont = null;
         ResolvedRun? runStyle = null;
         var runText = new StringBuilder();
@@ -575,21 +666,23 @@ internal sealed partial class LayoutEngine
             if (runX.HasValue && runGlyphs.Count > 0)
             {
                 page.Commands.Add(new DrawTextCommand(
-                    runX.Value, baselinePdfY, runText.ToString(), runGlyphs.ToArray(),
-                    runFont!, runStyle!.FontSize, runStyle.Color));
+                    runX.Value, runBaselineY, runText.ToString(), runGlyphs.ToArray(),
+                    runFont!, runDrawSize, runStyle!.Color));
                 if (runStyle.Underline)
                     page.Commands.Add(new DrawLineCommand(
-                        runX.Value, baselinePdfY - 1.5, runX.Value + runWidth, baselinePdfY - 1.5,
+                        runX.Value, runBaselineY - 1.5, runX.Value + runWidth, runBaselineY - 1.5,
                         runStyle.Color, 0.5));
                 if (runStyle.Strike)
                 {
-                    double mid = baselinePdfY + runStyle.FontSize * 0.28;
+                    double mid = runBaselineY + runDrawSize * 0.28;
                     page.Commands.Add(new DrawLineCommand(
                         runX.Value, mid, runX.Value + runWidth, mid, runStyle.Color, 0.5));
                 }
             }
             runX = null;
             runWidth = 0;
+            runBaselineY = 0;
+            runDrawSize = 0;
             runFont = null;
             runStyle = null;
             runText.Clear();
@@ -629,6 +722,8 @@ internal sealed partial class LayoutEngine
                 continue;
             }
             TrackLink(piece, x, x + piece.Width);
+            if (piece.Note is not null && !_suppressNotes)
+                RegisterNote(piece.Note);
             FontSource font = GetFont(piece.Run);
 
             if (piece.Image is not null)
@@ -665,11 +760,15 @@ internal sealed partial class LayoutEngine
                 continue;
             }
 
+            double drawSize = RunDrawSize(piece.Run);
+            double pieceBaselineY = baselinePdfY + SuperscriptRaise(piece.Run);
             bool compatible = runX.HasValue && runFont!.Key == font.Key
                 && runStyle!.FontSize == piece.Run.FontSize
+                && runStyle.Superscript == piece.Run.Superscript
                 && runStyle.Color == piece.Run.Color
                 && runStyle.Underline == piece.Run.Underline
                 && runStyle.Strike == piece.Run.Strike
+                && Math.Abs(pieceBaselineY - runBaselineY) < 0.01
                 && Math.Abs(x - (runX.Value + runWidth)) < 0.3;
             if (!compatible)
             {
@@ -677,6 +776,8 @@ internal sealed partial class LayoutEngine
                 runX = x;
                 runFont = font;
                 runStyle = piece.Run;
+                runBaselineY = pieceBaselineY;
+                runDrawSize = drawSize;
             }
             runText.Append(piece.Text);
             runGlyphs.AddRange(piece.Glyphs);
@@ -832,14 +933,24 @@ internal sealed partial class LayoutEngine
         while (firstIndex > 0 && _pageSectionIndex[firstIndex - 1] == sectionIndex)
             firstIndex--;
 
+        RenderHeaderFooterRange(section, firstIndex, _pages.Count - 1, totalPages, firstPageOfSection: true);
+    }
+
+    private void RenderHeaderFooterRange(SectionModel section, int firstIndex, int lastIndex,
+        int totalPages, bool firstPageOfSection)
+    {
         var savedPages = _pages;
         int savedPageIndex = _currentPageIndex;
+        int savedPageNumber = _currentPageNumber;
+        int savedTotalPages = _knownTotalPages;
+        bool savedSuppressNotes = _suppressNotes;
         try
         {
-            for (int p = firstIndex; p < savedPages.Count; p++)
+            _suppressNotes = true;
+            for (int p = firstIndex; p <= lastIndex; p++)
             {
                 int pageNo = _pageNumbers[p];
-                bool isFirst = p == firstIndex && section.DifferentFirstPage;
+                bool isFirst = p == firstIndex && firstPageOfSection && section.DifferentFirstPage;
                 bool isEven = _model.EvenAndOddHeaders && pageNo % 2 == 0;
 
                 string? headerId = isFirst ? section.HeaderFirstId
@@ -878,9 +989,286 @@ internal sealed partial class LayoutEngine
         finally
         {
             _pages = savedPages;
-            _currentPageNumber = _pageNumbers[^1];
+            _currentPageNumber = savedPageNumber;
             _currentPageIndex = savedPageIndex;
+            _knownTotalPages = savedTotalPages;
+            _suppressNotes = savedSuppressNotes;
         }
+    }
+
+    // ---------------- 脚注与尾注 ----------------
+
+    /// <summary>
+    /// 文档序预扫描全部块级与内联树，为每个脚注/尾注引用节点实例分配连续编号，
+    /// 并记录尾注引用顺序（用于文末尾注页）。IR 只构造一次、两遍布局复用，因此编号稳定。
+    /// </summary>
+    private void AssignNoteNumbers()
+    {
+        _noteNumbers.Clear();
+        _endnoteOrder.Clear();
+        int footnote = _model.Notes.FootnoteStart;
+        int endnote = _model.Notes.EndnoteStart;
+        foreach (var section in _model.Sections)
+            CollectNoteNumbers(section.Blocks, ref footnote, ref endnote);
+    }
+
+    private void CollectNoteNumbers(IReadOnlyList<BlockNode> blocks, ref int footnote, ref int endnote)
+    {
+        foreach (var block in blocks)
+        {
+            switch (block)
+            {
+                case ParagraphNode paragraph:
+                    CollectInlineNumbers(paragraph.Inlines, ref footnote, ref endnote);
+                    break;
+                case TableNode table:
+                    foreach (var row in table.Rows)
+                        foreach (var cell in row.Cells)
+                            CollectNoteNumbers(cell.Blocks, ref footnote, ref endnote);
+                    break;
+            }
+        }
+    }
+
+    private void CollectInlineNumbers(IReadOnlyList<InlineNode> inlines, ref int footnote, ref int endnote)
+    {
+        foreach (var inline in inlines)
+        {
+            switch (inline)
+            {
+                case NoteReferenceNode reference:
+                    int number = reference.IsEndnote ? endnote++ : footnote++;
+                    _noteNumbers[reference] = number;
+                    if (reference.IsEndnote)
+                        _endnoteOrder.Add((reference.Id, number));
+                    break;
+                case HyperlinkNode hyperlink:
+                    CollectInlineNumbers(hyperlink.Children, ref footnote, ref endnote);
+                    break;
+                case FieldNode field:
+                    CollectInlineNumbers(field.CachedResult, ref footnote, ref endnote);
+                    break;
+                case TextBoxNode textBox:
+                    CollectNoteNumbers(textBox.Blocks, ref footnote, ref endnote);
+                    break;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 把脚注登记到当前页脚注区（幂等），并刷新该页为脚注区预留的总高度。
+    /// 尾注不进入页底脚注区（由 RenderEndnotes 在文末单独成页），否则会被重复渲染。
+    /// </summary>
+    private void RegisterNote(NoteRefInfo info)
+    {
+        if (info.IsEndnote) return;
+        var page = CurrentPage;
+        if (page.Notes.Any(n => n.Id == info.Id)) return;
+        var models = _model.Footnotes;
+        if (!models.TryGetValue(info.Id, out var model) || model.IsSeparator || model.IsContinuationSeparator)
+            return;
+        page.Notes.Add(new PageNote(info.Id, info.IsEndnote, info.Number, model));
+        page.NoteHeight = MeasureNoteAreaHeight(page.Notes, page.ContentWidth);
+    }
+
+    /// <summary>计算某一行新增脚注（排除当前页已登记的）将带来的脚注区高度增量。</summary>
+    private double MeasureAddedNoteHeight(LayoutLine line)
+    {
+        if (line.Items.Count == 0) return 0;
+        var page = CurrentPage;
+        var additions = new List<PageNote>();
+        foreach (var (_, piece) in line.Items)
+        {
+            if (piece.Note is null || piece.Note.IsEndnote) continue;
+            var info = piece.Note;
+            if (page.Notes.Any(n => n.Id == info.Id) || additions.Any(n => n.Id == info.Id))
+                continue;
+            if (!_model.Footnotes.TryGetValue(info.Id, out var model) || model.IsSeparator || model.IsContinuationSeparator)
+                continue;
+            additions.Add(new PageNote(info.Id, false, info.Number, model));
+        }
+        if (additions.Count == 0) return 0;
+        var combined = new List<PageNote>(page.Notes.Count + additions.Count);
+        combined.AddRange(page.Notes);
+        combined.AddRange(additions);
+        return MeasureNoteAreaHeight(combined, page.ContentWidth) - page.NoteHeight;
+    }
+
+    /// <summary>脚注区高度 = 分隔线上下留白 + 各条注的块级内容高度之和。</summary>
+    private double MeasureNoteAreaHeight(IReadOnlyList<PageNote> notes, double contentWidth)
+    {
+        if (notes.Count == 0) return 0;
+        return NoteSeparatorLead + NoteSeparatorGap + MeasureNoteContentHeight(notes, contentWidth);
+    }
+
+    private double MeasureNoteContentHeight(IReadOnlyList<PageNote> notes, double contentWidth)
+    {
+        bool savedSuppress = _suppressNotes;
+        _suppressNotes = true; // 注内容通常不含嵌套脚注引用，测量时不触发引用告警/登记
+        try
+        {
+            double total = 0;
+            foreach (var note in notes)
+            {
+                int savedNumber = _currentNoteRenderNumber;
+                _currentNoteRenderNumber = note.Number;
+                total += MeasureNoteBlocksHeight(note.Model.Blocks, contentWidth);
+                _currentNoteRenderNumber = savedNumber;
+            }
+            return total;
+        }
+        finally
+        {
+            _suppressNotes = savedSuppress;
+        }
+    }
+
+    private double MeasureNoteBlocksHeight(IReadOnlyList<BlockNode> blocks, double contentWidth)
+    {
+        double total = 0;
+        foreach (var block in blocks)
+        {
+            switch (block)
+            {
+                case ParagraphNode paragraph:
+                    var resolved = _styles.ResolveParagraph(paragraph);
+                    var pieces = ExpandInlines(paragraph.Inlines, resolved, null);
+                    var lines = SplitLines(pieces, resolved,
+                        Math.Max(20, contentWidth - resolved.LeftIndent - resolved.RightIndent));
+                    total += resolved.SpaceBefore + resolved.SpaceAfter;
+                    foreach (var line in lines)
+                    {
+                        total += resolved.LineSpacingExact
+                            ? resolved.LineSpacing
+                            : resolved.LineSpacingAtLeast
+                                ? Math.Max(line.Height, resolved.LineSpacing)
+                                : line.Height;
+                    }
+                    break;
+                case TableNode table:
+                    total += MeasureTableHeight(table, contentWidth) + 6; // LayoutTable 上下各留 2/4pt
+                    break;
+            }
+        }
+        return total;
+    }
+
+    /// <summary>在每页正文下方绘制脚注区：短分隔线 + 按引用顺序排列的各条脚注块级内容。</summary>
+    private void RenderPageFootnotes()
+    {
+        var savedPages = _pages;
+        int savedPageIndex = _currentPageIndex;
+        int savedPageNumber = _currentPageNumber;
+        bool savedSuppress = _suppressNotes;
+        bool savedRendering = _renderingNotes;
+        try
+        {
+            _suppressNotes = true;
+            _renderingNotes = true;
+            for (int p = 0; p < savedPages.Count; p++)
+            {
+                var page = savedPages[p];
+                if (page.Notes.Count == 0) continue;
+                var section = _model.Sections[_pageSectionIndex[p]];
+                _pages = new List<PageBuilder> { page };
+                _currentPageIndex = p;
+                _currentPageNumber = _pageNumbers[p];
+
+                double areaHeight = MeasureNoteAreaHeight(page.Notes, page.ContentWidth);
+                double areaTop = page.ContentBottom - areaHeight;
+                double sepTop = areaTop + NoteSeparatorLead;
+                double sepWidth = Math.Min(144, page.ContentWidth * 0.35);
+                page.Commands.Add(new DrawLineCommand(
+                    page.ContentLeft, page.Height - sepTop,
+                    page.ContentLeft + sepWidth, page.Height - sepTop,
+                    PdfColor.Black, 0.5));
+
+                double y = sepTop + NoteSeparatorGap;
+                foreach (var note in page.Notes)
+                {
+                    _currentNoteRenderNumber = note.Number;
+                    y = RenderNoteBlocks(note.Model.Blocks, page.ContentLeft, page.ContentWidth,
+                        y, page.ContentBottom, section, allowPageBreak: false);
+                }
+            }
+        }
+        finally
+        {
+            _pages = savedPages;
+            _currentPageIndex = savedPageIndex;
+            _currentPageNumber = savedPageNumber;
+            _suppressNotes = savedSuppress;
+            _renderingNotes = savedRendering;
+            _currentNoteRenderNumber = 0;
+        }
+    }
+
+    /// <summary>
+    /// 文末尾注页：在最后一节之后另起新页，先画分隔线，再按引用顺序排列各条尾注内容；
+    /// 内容超出页高时按正常分页换页，并为新追加的页补齐页眉页脚。
+    /// </summary>
+    private void RenderEndnotes(SectionModel lastSection)
+    {
+        bool savedSuppress = _suppressNotes;
+        bool savedRendering = _renderingNotes;
+        try
+        {
+            _suppressNotes = true;
+            _renderingNotes = true;
+            int sectionIndex = _model.Sections.Count - 1;
+            int pageNumber = _pageNumbers.Count > 0 ? _pageNumbers[^1] + 1 : 1;
+            int firstEndnotePage = _pages.Count;
+            NewPage(lastSection, sectionIndex, pageNumber);
+
+            double contentLeft = lastSection.MarginLeft + lastSection.Gutter;
+            double contentWidth = Math.Max(20, lastSection.PageWidth - lastSection.MarginLeft - lastSection.MarginRight);
+            double contentBottom = lastSection.PageHeight - lastSection.MarginBottom;
+            double y = lastSection.MarginTop;
+            double sepWidth = Math.Min(144, contentWidth * 0.35);
+            CurrentPage.Commands.Add(new DrawLineCommand(
+                contentLeft, CurrentPage.Height - y,
+                contentLeft + sepWidth, CurrentPage.Height - y,
+                PdfColor.Black, 0.5));
+            y += NoteSeparatorGap + 2;
+
+            foreach (var (id, number) in _endnoteOrder)
+            {
+                if (!_model.Endnotes.TryGetValue(id, out var note) ||
+                    note.IsSeparator || note.IsContinuationSeparator) continue;
+                _currentNoteRenderNumber = number;
+                y = RenderNoteBlocks(note.Blocks, contentLeft, contentWidth, y, contentBottom,
+                    lastSection, allowPageBreak: true);
+                y += 4;
+            }
+
+            RenderHeaderFooterRange(lastSection, firstEndnotePage, _pages.Count - 1,
+                _knownTotalPages > 0 ? _knownTotalPages : _pages.Count, firstPageOfSection: false);
+        }
+        finally
+        {
+            _suppressNotes = savedSuppress;
+            _renderingNotes = savedRendering;
+            _currentNoteRenderNumber = 0;
+        }
+    }
+
+    private double RenderNoteBlocks(IReadOnlyList<BlockNode> blocks, double left, double width,
+        double topY, double bottom, SectionModel section, bool allowPageBreak)
+    {
+        double y = topY;
+        foreach (var block in blocks)
+        {
+            switch (block)
+            {
+                case ParagraphNode paragraph:
+                    y = LayoutParagraph(paragraph, left, width, y, bottom, section, allowPageBreak);
+                    break;
+                case TableNode table:
+                    y = LayoutTable(table, left, width, y, bottom, section, allowPageBreak);
+                    break;
+            }
+        }
+        return y;
     }
 
     /// <summary>
@@ -922,13 +1310,23 @@ internal sealed partial class LayoutEngine
     {
         public double Width { get; }
         public double Height { get; }
+        public double ContentLeft { get; }
+        public double ContentWidth { get; }
+        public double ContentBottom { get; }
         public List<DrawCommand> Commands { get; } = new();
         public List<PendingLink> Links { get; } = new();
+        /// <summary>本页脚注区登记的注（按引用出现顺序）。</summary>
+        public List<PageNote> Notes { get; } = new();
+        /// <summary>本页脚注区当前预留高度（含分隔线留白），用于正文分页与行落点限制。</summary>
+        public double NoteHeight { get; set; }
 
-        public PageBuilder(double width, double height)
+        public PageBuilder(double width, double height, double contentLeft, double contentWidth, double contentBottom)
         {
             Width = width;
             Height = height;
+            ContentLeft = contentLeft;
+            ContentWidth = contentWidth;
+            ContentBottom = contentBottom;
         }
     }
 }

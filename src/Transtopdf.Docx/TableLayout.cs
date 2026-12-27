@@ -20,7 +20,11 @@ internal sealed partial class LayoutEngine
         foreach (var row in table.Rows)
         {
             double rowHeight = MeasureRowHeight(row, colWidths, table.Properties);
-            if (topY + rowHeight > contentBottom)
+            // 顶层表格：行内脚注引用的脚注区也需预留，否则脚注会与表格行重叠
+            bool reserveNotes = allowPageBreak && !_renderingNotes;
+            double addedNotes = reserveNotes ? MeasureRowAddedNoteHeight(row) : 0;
+            double reservedNotes = reserveNotes ? CurrentPage.NoteHeight : 0;
+            if (topY + rowHeight > contentBottom - reservedNotes - addedNotes + 0.01)
             {
                 if (!allowPageBreak)
                 {
@@ -29,6 +33,7 @@ internal sealed partial class LayoutEngine
                 }
                 NextPage();
                 topY = section.MarginTop;
+                addedNotes = MeasureRowAddedNoteHeight(row);
                 foreach (var header in headerRows)
                 {
                     double headerHeight = MeasureRowHeight(header, colWidths, table.Properties);
@@ -179,5 +184,75 @@ internal sealed partial class LayoutEngine
         if (!border.Present) return;
         page.Commands.Add(new DrawLineCommand(
             x1, page.Height - topY1, x2, page.Height - topY2, border.Color, border.Width));
+    }
+
+    /// <summary>统计表格行内新增脚注（排除本页已登记）带来的脚注区高度增量，用于行分页判断。</summary>
+    private double MeasureRowAddedNoteHeight(TableRowNode row)
+    {
+        var references = new List<NoteReferenceNode>();
+        foreach (var cell in row.Cells)
+        {
+            if (cell.IsVMergeContinue) continue;
+            CollectNoteRefs(cell.Blocks, references);
+        }
+        if (references.Count == 0) return 0;
+
+        var page = CurrentPage;
+        var additions = new List<PageNote>();
+        foreach (var reference in references)
+        {
+            if (reference.IsEndnote || !_noteNumbers.TryGetValue(reference, out int number)) continue;
+            if (page.Notes.Any(n => n.Id == reference.Id) || additions.Any(n => n.Id == reference.Id))
+                continue;
+            if (!_model.Footnotes.TryGetValue(reference.Id, out var model) || model.IsSeparator || model.IsContinuationSeparator)
+                continue;
+            additions.Add(new PageNote(reference.Id, false, number, model));
+        }
+        if (additions.Count == 0) return 0;
+
+        var combined = new List<PageNote>(page.Notes.Count + additions.Count);
+        combined.AddRange(page.Notes);
+        combined.AddRange(additions);
+        return MeasureNoteAreaHeight(combined, page.ContentWidth) - page.NoteHeight;
+    }
+
+    private static void CollectNoteRefs(IReadOnlyList<BlockNode> blocks, List<NoteReferenceNode> output)
+    {
+        foreach (var block in blocks)
+        {
+            switch (block)
+            {
+                case ParagraphNode paragraph:
+                    CollectInlineNoteRefs(paragraph.Inlines, output);
+                    break;
+                case TableNode table:
+                    foreach (var row in table.Rows)
+                        foreach (var cell in row.Cells)
+                            CollectNoteRefs(cell.Blocks, output);
+                    break;
+            }
+        }
+    }
+
+    private static void CollectInlineNoteRefs(IReadOnlyList<InlineNode> inlines, List<NoteReferenceNode> output)
+    {
+        foreach (var inline in inlines)
+        {
+            switch (inline)
+            {
+                case NoteReferenceNode reference:
+                    output.Add(reference);
+                    break;
+                case HyperlinkNode hyperlink:
+                    CollectInlineNoteRefs(hyperlink.Children, output);
+                    break;
+                case FieldNode field:
+                    CollectInlineNoteRefs(field.CachedResult, output);
+                    break;
+                case TextBoxNode textBox:
+                    CollectNoteRefs(textBox.Blocks, output);
+                    break;
+            }
+        }
     }
 }
