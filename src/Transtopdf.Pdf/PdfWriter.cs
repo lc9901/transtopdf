@@ -93,8 +93,11 @@ internal sealed class PdfWriter
             group.ObjectId = WriteImageObject(group);
         }
 
-        // 阶段 C：生成内容流与页面对象
+        // 阶段 C：生成内容流与页面对象。先为所有页面预留对象号，内部链接目标（/Dest）才能引用尚未写完的页面。
         var pageIds = new List<int>(pages.Count);
+        for (int p = 0; p < pages.Count; p++)
+            pageIds.Add(AddObject(Array.Empty<byte>()));
+
         for (int p = 0; p < pages.Count; p++)
         {
             var page = pages[p];
@@ -123,6 +126,13 @@ internal sealed class PdfWriter
             byte[] contentBytes = Deflate(Encoding.Latin1.GetBytes(content.ToString()), _options.CompressionLevel);
             int contentId = AddObject(MakeStream("/Filter /FlateDecode", contentBytes));
 
+            var annotationIds = new List<int>();
+            if (page.Annotations is not null)
+            {
+                foreach (var annotation in page.Annotations)
+                    annotationIds.Add(WriteLinkAnnotation(annotation, pageIds));
+            }
+
             var resources = new StringBuilder("<< ");
             if (pageFontKeys[p].Count > 0)
             {
@@ -147,10 +157,21 @@ internal sealed class PdfWriter
                 resources.Append(">> ");
             }
             resources.Append(">>");
-            string pageDict = string.Format(Inv,
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {0} {1}] /Resources {2} /Contents {3} 0 R >>",
-                Fmt(page.Width), Fmt(page.Height), resources, contentId);
-            pageIds.Add(AddObject(Encoding.Latin1.GetBytes(pageDict)));
+
+            var pageDict = new StringBuilder();
+            pageDict.Append("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ")
+                .Append(Fmt(page.Width)).Append(' ').Append(Fmt(page.Height))
+                .Append("] /Resources ").Append(resources)
+                .Append(" /Contents ").Append(contentId).Append(" 0 R");
+            if (annotationIds.Count > 0)
+            {
+                pageDict.Append(" /Annots [");
+                foreach (int id in annotationIds)
+                    pageDict.Append(id).Append(" 0 R ");
+                pageDict.Append(']');
+            }
+            pageDict.Append(" >>");
+            _objects[pageIds[p] - 1] = Encoding.Latin1.GetBytes(pageDict.ToString());
         }
 
         _objects[0] = Encoding.Latin1.GetBytes("<< /Type /Catalog /Pages 2 0 R >>");
@@ -245,6 +266,23 @@ internal sealed class PdfWriter
 
     private static void AppendImage(StringBuilder content, ImageGroup group, DrawImageCommand image)
     {
+        // 裁剪：先把完整图像放大到「可见区域刚好覆盖目标矩形」，再用目标矩形做裁剪路径。
+        // 源图比例与 PDF 坐标均以左下角为原点：底边裁掉 Bottom 比例后，完整图像底边落在 Y - fullH*Bottom。
+        if (image.Crop is { } crop && crop.IsValid && !crop.IsEmpty)
+        {
+            double fullWidth = image.Width / crop.VisibleWidth;
+            double fullHeight = image.Height / crop.VisibleHeight;
+            double fullX = image.X - fullWidth * crop.Left;
+            double fullY = image.Y - fullHeight * crop.Bottom;
+            content.Append("q\n")
+                .Append(Fmt(image.X)).Append(' ').Append(Fmt(image.Y)).Append(' ')
+                .Append(Fmt(image.Width)).Append(' ').Append(Fmt(image.Height)).Append(" re W n\n")
+                .Append(Fmt(fullWidth)).Append(" 0 0 ").Append(Fmt(fullHeight))
+                .Append(' ').Append(Fmt(fullX)).Append(' ').Append(Fmt(fullY)).Append(" cm\n")
+                .Append("/Im").Append(group.ResourceId.ToString(Inv)).Append(" Do\nQ\n");
+            return;
+        }
+
         content.Append("q\n").Append(Fmt(image.Width)).Append(" 0 0 ").Append(Fmt(image.Height))
             .Append(' ').Append(Fmt(image.X)).Append(' ').Append(Fmt(image.Y)).Append(" cm\n")
             .Append("/Im").Append(group.ResourceId.ToString(Inv)).Append(" Do\nQ\n");
@@ -431,6 +469,53 @@ internal sealed class PdfWriter
             .Append(Fmt(line.StrokeWidth)).Append(" w\n")
             .Append(Fmt(line.X1)).Append(' ').Append(Fmt(line.Y1)).Append(" m ")
             .Append(Fmt(line.X2)).Append(' ').Append(Fmt(line.Y2)).Append(" l S\nQ\n");
+    }
+
+    /// <summary>
+    /// 生成 /Link 注释对象：外部链接写 /A /URI，内部链接写显式目标数组 /Dest [page /XYZ x y null]。
+    /// 写入层再次校验 URI 协议白名单，防止绕过解析层注入本地协议。
+    /// </summary>
+    private int WriteLinkAnnotation(PdfLinkAnnotation annotation, IReadOnlyList<int> pageIds)
+    {
+        if (annotation.Right <= annotation.Left || annotation.Top <= annotation.Bottom)
+            throw new ConversionException("链接注释矩形无效。");
+
+        string action;
+        if (!string.IsNullOrEmpty(annotation.Uri))
+        {
+            if (!LinkUriPolicy.TryNormalize(annotation.Uri, out string uri))
+                throw new ConversionException("超链接协议不在白名单内（仅允许 http/https/mailto）。");
+            action = "/A << /S /URI /URI (" + EscapePdfUri(uri) + ") >>";
+        }
+        else if (annotation.Destination is { } dest)
+        {
+            if (dest.PageIndex < 0 || dest.PageIndex >= pageIds.Count)
+                throw new ConversionException("超链接目标页超出范围。");
+            action = string.Format(Inv, "/Dest [{0} 0 R /XYZ {1} {2} null]",
+                pageIds[dest.PageIndex], Fmt(dest.X), Fmt(dest.Y));
+        }
+        else
+        {
+            throw new ConversionException("链接注释缺少目标。");
+        }
+
+        string dict = string.Format(Inv,
+            "<< /Type /Annot /Subtype /Link /Rect [{0} {1} {2} {3}] /Border [0 0 0] {4} >>",
+            Fmt(annotation.Left), Fmt(annotation.Bottom), Fmt(annotation.Right), Fmt(annotation.Top), action);
+        return AddObject(Encoding.Latin1.GetBytes(dict));
+    }
+
+    /// <summary>URI 可打印 ASCII 原样输出（转义括号与反斜杠），非 ASCII 字节按 %XX 百分号编码。</summary>
+    private static string EscapePdfUri(string uri)
+    {
+        var sb = new StringBuilder(uri.Length);
+        foreach (byte b in Encoding.UTF8.GetBytes(uri))
+        {
+            if (b == '(' || b == ')' || b == '\\') sb.Append('\\').Append((char)b);
+            else if (b > 0x20 && b < 0x7F) sb.Append((char)b);
+            else sb.Append('%').Append(b.ToString("X2", Inv));
+        }
+        return sb.ToString();
     }
 
     private byte[] BuildInfoObject()

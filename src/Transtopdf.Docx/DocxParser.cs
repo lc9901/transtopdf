@@ -44,19 +44,19 @@ internal static partial class DocxParser
         bool evenAndOdd = settings?.Element(W + "evenAndOddHeaders") is not null;
         double defaultTabStop = TwipsToPt(Attr(settings?.Element(W + "defaultTabStop"), "val") ?? "720");
 
-        var imageResolver = CreateImageResolver(mainPart, options);
+        var mainContext = CreateParseContext(mainPart, defaultTabStop, options);
         var headerFooters = new Dictionary<string, HeaderFooterModel>(StringComparer.Ordinal);
         foreach (var part in mainPart.HeaderParts)
             headerFooters[mainPart.GetIdOfPart(part)] = new HeaderFooterModel
             {
                 Blocks = ParseBlocks(LoadPart(part)?.Root ?? throw new ConversionException("页眉部件为空。"),
-                    defaultTabStop, CreateImageResolver(part, options))
+                    CreateParseContext(part, defaultTabStop, options))
             };
         foreach (var part in mainPart.FooterParts)
             headerFooters[mainPart.GetIdOfPart(part)] = new HeaderFooterModel
             {
                 Blocks = ParseBlocks(LoadPart(part)?.Root ?? throw new ConversionException("页脚部件为空。"),
-                    defaultTabStop, CreateImageResolver(part, options))
+                    CreateParseContext(part, defaultTabStop, options))
             };
 
         var documentRoot = LoadPart(mainPart)?.Root
@@ -64,7 +64,7 @@ internal static partial class DocxParser
         var body = documentRoot.Element(W + "body")
             ?? throw new ConversionException("DOCX 缺少 w:body 元素。");
 
-        var sections = ParseBodySections(body, defaultTabStop, imageResolver);
+        var sections = ParseBodySections(body, mainContext);
         return new DocumentModel
         {
             Sections = sections,
@@ -169,8 +169,47 @@ internal static partial class DocxParser
         return XDocument.Load(reader);
     }
 
-    private static List<SectionModel> ParseBodySections(XElement body, double defaultTabStop,
-        Func<string, PdfImageSource?>? resolveImage)
+    /// <summary>
+    /// 为单个 part 建立解析上下文：图片按该 part 的 rId 关系解析，
+    /// 超链接按该 part 的 HyperlinkRelationship 解析并做协议白名单校验。
+    /// </summary>
+    private static ParseContext CreateParseContext(OpenXmlPart part, double defaultTabStop, ConversionOptions options)
+    {
+        var imageResolver = CreateImageResolver(part, options);
+        var linkCache = new Dictionary<string, string?>(StringComparer.Ordinal);
+
+        string? ResolveHyperlink(string rId)
+        {
+            if (string.IsNullOrEmpty(rId)) return null;
+            if (linkCache.TryGetValue(rId, out string? cached)) return cached;
+            string? result = null;
+            try
+            {
+                foreach (var rel in part.HyperlinkRelationships)
+                {
+                    if (rel.Id != rId) continue;
+                    if (rel.IsExternal && LinkUriPolicy.TryNormalize(rel.Uri.OriginalString, out string normalized))
+                        result = normalized;
+                    break;
+                }
+            }
+            catch (Exception ex) when (ex is UriFormatException or InvalidOperationException)
+            {
+                result = null; // 损坏的外部关系按无链接处理，不影响正文渲染
+            }
+            linkCache[rId] = result;
+            return result;
+        }
+
+        return new ParseContext
+        {
+            DefaultTabStop = defaultTabStop,
+            ResolveImage = imageResolver,
+            ResolveHyperlink = ResolveHyperlink,
+        };
+    }
+
+    private static List<SectionModel> ParseBodySections(XElement body, ParseContext ctx)
     {
         var sections = new List<SectionModel>();
         var current = new SectionModel();
@@ -179,7 +218,7 @@ internal static partial class DocxParser
         {
             if (child.Name == W + "p")
             {
-                current.Blocks.Add(ParseParagraph(child, defaultTabStop, resolveImage));
+                current.Blocks.Add(ParseParagraph(child, ctx));
                 var sectPr = child.Element(W + "pPr")?.Element(W + "sectPr");
                 if (sectPr is not null)
                 {
@@ -190,14 +229,14 @@ internal static partial class DocxParser
             }
             else if (child.Name == W + "tbl")
             {
-                current.Blocks.Add(ParseTable(child, defaultTabStop, resolveImage));
+                current.Blocks.Add(ParseTable(child, ctx));
             }
             else if (child.Name == W + "sdt")
             {
                 var content = child.Element(W + "sdtContent");
                 if (content is not null)
                 {
-                    foreach (var block in ParseBlocks(content, defaultTabStop, resolveImage))
+                    foreach (var block in ParseBlocks(content, ctx))
                         current.Blocks.Add(block);
                 }
             }

@@ -5,50 +5,55 @@ using Transtopdf.Core;
 
 namespace Transtopdf.Docx;
 
+/// <summary>单个 OOXML part 的解析上下文：统一携带默认制表位与资源解析委托。</summary>
+internal sealed class ParseContext
+{
+    public double DefaultTabStop { get; init; } = 36;
+    public Func<string, PdfImageSource?>? ResolveImage { get; init; }
+    /// <summary>把 r:id 解析为通过协议白名单校验的外部链接；不合法或缺失返回 null。</summary>
+    public Func<string, string?>? ResolveHyperlink { get; init; }
+}
+
 internal static partial class DocxParser
 {
-    internal static List<BlockNode> ParseBlocks(
-        XElement container,
-        double defaultTabStop = 36,
-        Func<string, PdfImageSource?>? resolveImage = null)
+    internal static List<BlockNode> ParseBlocks(XElement container, ParseContext ctx)
     {
         var blocks = new List<BlockNode>();
         foreach (var child in container.Elements())
         {
             if (child.Name == W + "p")
-                blocks.Add(ParseParagraph(child, defaultTabStop, resolveImage));
+                blocks.Add(ParseParagraph(child, ctx));
             else if (child.Name == W + "tbl")
-                blocks.Add(ParseTable(child, defaultTabStop, resolveImage));
+                blocks.Add(ParseTable(child, ctx));
             else if (child.Name == W + "sdt")
             {
                 var content = child.Element(W + "sdtContent");
                 if (content is not null)
-                    blocks.AddRange(ParseBlocks(content, defaultTabStop, resolveImage));
+                    blocks.AddRange(ParseBlocks(content, ctx));
             }
             else if (child.Name == MC + "AlternateContent")
             {
                 var chosen = child.Element(MC + "Choice") ?? child.Element(MC + "Fallback");
                 if (chosen is not null)
-                    blocks.AddRange(ParseBlocks(chosen, defaultTabStop, resolveImage));
+                    blocks.AddRange(ParseBlocks(chosen, ctx));
             }
             else if (child.Name == W + "customXml")
             {
-                blocks.AddRange(ParseBlocks(child, defaultTabStop, resolveImage));
+                blocks.AddRange(ParseBlocks(child, ctx));
             }
         }
         return blocks;
     }
 
-    private static ParagraphNode ParseParagraph(XElement p, double defaultTabStop,
-        Func<string, PdfImageSource?>? resolveImage)
+    private static ParagraphNode ParseParagraph(XElement p, ParseContext ctx)
     {
-        var props = new ParagraphProperties { DefaultTabStop = defaultTabStop };
+        var props = new ParagraphProperties { DefaultTabStop = ctx.DefaultTabStop };
         var pPr = p.Element(W + "pPr");
         if (pPr is not null) ApplyParagraphXml(props, pPr);
 
         var inlines = new List<InlineNode>();
         var fieldStack = new Stack<FieldState>();
-        ReadInlineChildren(p, props, inlines, fieldStack, defaultTabStop, resolveImage);
+        ReadInlineChildren(p, props, inlines, fieldStack, ctx);
         return new ParagraphNode(props, inlines);
     }
 
@@ -64,21 +69,29 @@ internal static partial class DocxParser
         ParagraphProperties paragraphProperties,
         List<InlineNode> output,
         Stack<FieldState> fieldStack,
-        double defaultTabStop,
-        Func<string, PdfImageSource?>? resolveImage)
+        ParseContext ctx)
     {
         foreach (var child in container.Elements())
         {
             if (child.Name == W + "pPr" || child.Name == W + "sectPr" ||
-                child.Name == W + "bookmarkStart" || child.Name == W + "bookmarkEnd" ||
+                child.Name == W + "bookmarkEnd" ||
                 child.Name == W + "proofErr" || child.Name == W + "permStart" || child.Name == W + "permEnd")
                 continue;
+
+            // 书签起点：记录内部链接锚点位置（不产生可见内容）
+            if (child.Name == W + "bookmarkStart")
+            {
+                string? name = Attr(child, "name");
+                if (!string.IsNullOrWhiteSpace(name))
+                    AppendInline(output, fieldStack, new BookmarkNode(name));
+                continue;
+            }
 
             // 修订：接受插入，忽略删除
             if (child.Name == W + "del" || child.Name == W + "moveFrom") continue;
             if (child.Name == W + "ins" || child.Name == W + "moveTo")
             {
-                ReadInlineChildren(child, paragraphProperties, output, fieldStack, defaultTabStop, resolveImage);
+                ReadInlineChildren(child, paragraphProperties, output, fieldStack, ctx);
                 continue;
             }
 
@@ -110,7 +123,7 @@ internal static partial class DocxParser
                 string instr = Attr(child, "instr") ?? "";
                 var cached = new List<InlineNode>();
                 var nested = new Stack<FieldState>();
-                ReadInlineChildren(child, paragraphProperties, cached, nested, defaultTabStop, resolveImage);
+                ReadInlineChildren(child, paragraphProperties, cached, nested, ctx);
                 AppendInline(output, fieldStack, new FieldNode(instr.Trim(), cached));
                 continue;
             }
@@ -119,7 +132,7 @@ internal static partial class DocxParser
             {
                 var content = child.Element(W + "sdtContent");
                 if (content is not null)
-                    ReadInlineChildren(content, paragraphProperties, output, fieldStack, defaultTabStop, resolveImage);
+                    ReadInlineChildren(content, paragraphProperties, output, fieldStack, ctx);
                 continue;
             }
 
@@ -128,19 +141,41 @@ internal static partial class DocxParser
                 // 硬事实：只能取一份，优先 mc:Choice
                 var chosen = child.Element(MC + "Choice") ?? child.Element(MC + "Fallback");
                 if (chosen is not null)
-                    ReadInlineChildren(chosen, paragraphProperties, output, fieldStack, defaultTabStop, resolveImage);
+                    ReadInlineChildren(chosen, paragraphProperties, output, fieldStack, ctx);
                 continue;
             }
 
-            if (child.Name == W + "hyperlink" || child.Name == W + "smartTag" || child.Name == W + "customXml")
+            if (child.Name == W + "hyperlink")
             {
-                ReadInlineChildren(child, paragraphProperties, output, fieldStack, defaultTabStop, resolveImage);
+                string? rId = Attr(child, R + "id");
+                string? uri = string.IsNullOrEmpty(rId) ? null : ctx.ResolveHyperlink?.Invoke(rId);
+                string? anchor = Attr(child, "anchor");
+                if (string.IsNullOrWhiteSpace(anchor)) anchor = null;
+
+                if (uri is null && anchor is null)
+                {
+                    // 无有效目标（或协议被白名单拒绝）：保留文字，不生成链接
+                    ReadInlineChildren(child, paragraphProperties, output, fieldStack, ctx);
+                }
+                else
+                {
+                    // 子内容独立于外层域栈收集，再整体包裹成 HyperlinkNode
+                    var children = new List<InlineNode>();
+                    ReadInlineChildren(child, paragraphProperties, children, new Stack<FieldState>(), ctx);
+                    AppendInline(output, fieldStack, new HyperlinkNode(uri, anchor, children));
+                }
+                continue;
+            }
+
+            if (child.Name == W + "smartTag" || child.Name == W + "customXml")
+            {
+                ReadInlineChildren(child, paragraphProperties, output, fieldStack, ctx);
                 continue;
             }
 
             if (child.Name == W + "r")
             {
-                foreach (var inline in ParseRun(child, resolveImage))
+                foreach (var inline in ParseRun(child, ctx))
                     AppendInline(output, fieldStack, inline);
                 continue;
             }
@@ -158,7 +193,7 @@ internal static partial class DocxParser
             fieldStack.Peek().Cached.Add(node);
     }
 
-    private static List<InlineNode> ParseRun(XElement r, Func<string, PdfImageSource?>? resolveImage)
+    private static List<InlineNode> ParseRun(XElement r, ParseContext ctx)
     {
         var props = new RunProperties();
         var rPr = r.Element(W + "rPr");
@@ -183,22 +218,22 @@ internal static partial class DocxParser
             else if (child.Name == W + "sym" || child.Name == W + "footnoteReference" || child.Name == W + "endnoteReference")
                 continue; // 二期：符号与脚注尾注
             else if (child.Name == W + "drawing")
-                result.AddRange(ParseDrawing(child, resolveImage));
+                result.AddRange(ParseDrawing(child, ctx));
             else if (child.Name == W + "pict")
-                result.AddRange(ParseVmlPict(child, resolveImage));
+                result.AddRange(ParseVmlPict(child, ctx));
             else if (child.Name == W + "object")
                 result.Add(new UnsupportedObjectNode("object"));
             else if (child.Name == MC + "AlternateContent")
             {
                 var chosen = child.Element(MC + "Choice") ?? child.Element(MC + "Fallback");
                 if (chosen is not null)
-                    result.AddRange(ParseRun(chosen, resolveImage));
+                    result.AddRange(ParseRun(chosen, ctx));
             }
         }
         return result;
     }
 
-    private static List<InlineNode> ParseDrawing(XElement drawing, Func<string, PdfImageSource?>? resolveImage)
+    private static List<InlineNode> ParseDrawing(XElement drawing, ParseContext ctx)
     {
         var result = new List<InlineNode>();
         foreach (var container in drawing.Elements())
@@ -210,7 +245,7 @@ internal static partial class DocxParser
 
             var blip = container.Descendants(A + "blip").FirstOrDefault();
             string? rId = blip is null ? null : Attr(blip, R + "embed") ?? Attr(blip, R + "link");
-            PdfImageSource? image = resolveImage is null ? null : resolveImage(rId ?? "");
+            PdfImageSource? image = ctx.ResolveImage is null ? null : ctx.ResolveImage(rId ?? "");
             if (image is null)
             {
                 result.Add(new UnsupportedObjectNode(isFloating ? "anchor" : "drawing"));
@@ -223,19 +258,58 @@ internal static partial class DocxParser
                 h = 144;
                 w = h * ratio;
             }
-            result.Add(new ImageNode(image, w, h, isFloating));
+            ImageCrop? crop = null;
+            var srcRect = container.Descendants(A + "srcRect").FirstOrDefault();
+            if (srcRect is not null) crop = ParseSrcRect(srcRect);
+            result.Add(new ImageNode(image, w, h, isFloating, crop));
         }
         if (result.Count == 0)
             result.Add(new UnsupportedObjectNode("drawing"));
         return result;
     }
 
-    private static List<InlineNode> ParseVmlPict(XElement pict, Func<string, PdfImageSource?>? resolveImage)
+    /// <summary>a:srcRect 的 l/t/r/b 为非负整型千分比（100000 = 100%），换算为 0..1 比例。</summary>
+    private static ImageCrop? ParseSrcRect(XElement srcRect)
+    {
+        double l = ParseThousandthPercent(Attr(srcRect, "l"));
+        double t = ParseThousandthPercent(Attr(srcRect, "t"));
+        double r = ParseThousandthPercent(Attr(srcRect, "r"));
+        double b = ParseThousandthPercent(Attr(srcRect, "b"));
+        var crop = new ImageCrop(l, t, r, b);
+        return crop.IsValid && !crop.IsEmpty ? crop : null;
+    }
+
+    private static double ParseThousandthPercent(string? value)
+        => double.TryParse(value, NumberStyles.Float, Inv, out double v) ? Math.Clamp(v / 100000.0, 0, 1) : 0;
+
+    /// <summary>VML 裁剪属性支持小数比例、百分比与 1/65536 定点（后缀 f）。</summary>
+    private static ImageCrop? ParseVmlCrop(XElement imagedata)
+    {
+        double l = ParseVmlFraction(Attr(imagedata, "cropleft"));
+        double t = ParseVmlFraction(Attr(imagedata, "croptop"));
+        double r = ParseVmlFraction(Attr(imagedata, "cropright"));
+        double b = ParseVmlFraction(Attr(imagedata, "cropbottom"));
+        var crop = new ImageCrop(l, t, r, b);
+        return crop.IsValid && !crop.IsEmpty ? crop : null;
+    }
+
+    private static double ParseVmlFraction(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return 0;
+        string s = raw.Trim();
+        if (s.EndsWith('%') && double.TryParse(s[..^1], NumberStyles.Float, Inv, out double pct))
+            return Math.Clamp(pct / 100.0, 0, 1);
+        if (s.EndsWith('f') && double.TryParse(s[..^1], NumberStyles.Float, Inv, out double fixedPoint))
+            return Math.Clamp(fixedPoint / 65536.0, 0, 1);
+        return double.TryParse(s, NumberStyles.Float, Inv, out double v) ? Math.Clamp(v, 0, 1) : 0;
+    }
+
+    private static List<InlineNode> ParseVmlPict(XElement pict, ParseContext ctx)
     {
         var shape = pict.Descendants(V + "shape").FirstOrDefault();
         var imagedata = shape?.Element(V + "imagedata") ?? pict.Descendants(V + "imagedata").FirstOrDefault();
         string? rId = imagedata is null ? null : Attr(imagedata, R + "id");
-        PdfImageSource? image = resolveImage is null ? null : resolveImage(rId ?? "");
+        PdfImageSource? image = ctx.ResolveImage is null ? null : ctx.ResolveImage(rId ?? "");
         if (image is null)
             return new List<InlineNode> { new UnsupportedObjectNode("pict") };
 
@@ -250,7 +324,8 @@ internal static partial class DocxParser
             if (h <= 0) h = 144;
             if (w <= 0) w = h * ratio;
         }
-        return new List<InlineNode> { new ImageNode(image, w, h, IsFloating: false) };
+        ImageCrop? vmlCrop = imagedata is null ? null : ParseVmlCrop(imagedata);
+        return new List<InlineNode> { new ImageNode(image, w, h, false, vmlCrop) };
     }
 
     private static double EmuToPt(string? emu)
@@ -285,8 +360,7 @@ internal static partial class DocxParser
         };
     }
 
-    private static TableNode ParseTable(XElement tbl, double defaultTabStop,
-        Func<string, PdfImageSource?>? resolveImage)
+    private static TableNode ParseTable(XElement tbl, ParseContext ctx)
     {
         var props = new TableProperties();
         var tblPr = tbl.Element(W + "tblPr");
@@ -327,14 +401,13 @@ internal static partial class DocxParser
                 }
             }
             foreach (var tc in tr.Elements(W + "tc"))
-                row.Cells.Add(ParseTableCell(tc, defaultTabStop, resolveImage));
+                row.Cells.Add(ParseTableCell(tc, ctx));
             rows.Add(row);
         }
         return new TableNode(props, rows);
     }
 
-    private static TableCellNode ParseTableCell(XElement tc, double defaultTabStop,
-        Func<string, PdfImageSource?>? resolveImage)
+    private static TableCellNode ParseTableCell(XElement tc, ParseContext ctx)
     {
         var cell = new TableCellNode();
         var tcPr = tc.Element(W + "tcPr");
@@ -364,7 +437,7 @@ internal static partial class DocxParser
                 if (Attr(mar.Element(W + "bottom"), "w") is { } b) cell.MarginBottom = TwipsToPt(b);
             }
         }
-        cell.Blocks = ParseBlocks(tc, defaultTabStop, resolveImage);
+        cell.Blocks = ParseBlocks(tc, ctx);
         return cell;
     }
 

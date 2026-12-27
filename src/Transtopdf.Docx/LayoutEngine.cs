@@ -21,10 +21,13 @@ internal sealed partial class LayoutEngine
     private readonly Dictionary<ResolvedRun, FontSource> _fontCache = new();
 
     private int _currentPageNumber;
+    private int _currentPageIndex;
     private int _knownTotalPages;
     private List<PageBuilder> _pages = new();
     private List<int> _pageSectionIndex = new();
     private List<int> _pageNumbers = new();
+    private readonly Dictionary<string, (int PageIndex, double Top) > _bookmarks = new(StringComparer.Ordinal);
+    private List<List<PdfLinkAnnotation>> _pageAnnotations = new();
 
     public LayoutEngine(DocumentModel model, ConversionOptions options, FontResolver fonts)
     {
@@ -45,8 +48,13 @@ internal sealed partial class LayoutEngine
         BuildPages(total);
 
         var result = new List<PdfPage>(_pages.Count);
-        foreach (var page in _pages)
-            result.Add(new PdfPage(page.Width, page.Height, page.Commands));
+        for (int i = 0; i < _pages.Count; i++)
+        {
+            var page = _pages[i];
+            IReadOnlyList<PdfLinkAnnotation>? annotations =
+                i < _pageAnnotations.Count && _pageAnnotations[i].Count > 0 ? _pageAnnotations[i] : null;
+            result.Add(new PdfPage(page.Width, page.Height, page.Commands, annotations));
+        }
         return result;
     }
 
@@ -56,6 +64,9 @@ internal sealed partial class LayoutEngine
         _pages = new List<PageBuilder>();
         _pageSectionIndex = new List<int>();
         _pageNumbers = new List<int>();
+        _bookmarks.Clear();
+        _pageAnnotations = new List<List<PdfLinkAnnotation>>();
+        _currentPageIndex = 0;
         _fontCache.Clear();
         _warnings.Clear();
         _numbering = new NumberingFormatter(_model.Numbering);
@@ -89,6 +100,8 @@ internal sealed partial class LayoutEngine
             nextPageNumber = _pageNumbers[^1] + 1;
             RenderHeadersAndFooters(section, s, knownTotalPages > 0 ? knownTotalPages : _pages.Count);
         }
+
+        FinalizeAnnotations();
     }
 
     private void NewPage(SectionModel section, int sectionIndex, int pageNumber)
@@ -96,6 +109,7 @@ internal sealed partial class LayoutEngine
         _pages.Add(new PageBuilder(section.PageWidth, section.PageHeight));
         _pageSectionIndex.Add(sectionIndex);
         _pageNumbers.Add(pageNumber);
+        _currentPageIndex = _pages.Count - 1;
         _currentPageNumber = pageNumber;
     }
 
@@ -120,6 +134,23 @@ internal sealed partial class LayoutEngine
 
     // ---------------- 原子片段与行切分 ----------------
 
+    /// <summary>同一次超链接展开共享的目标对象，用于把跨多个片段的矩形合并为一个链接注释。</summary>
+    private sealed class LinkTarget
+    {
+        public LinkTarget(string? uri, string? anchor)
+        {
+            Uri = uri;
+            Anchor = anchor;
+        }
+
+        public string? Uri { get; }
+        public string? Anchor { get; }
+    }
+
+    /// <summary>布局阶段的链接矩形（距页面顶部坐标系），待全部页面排完后解析书签目标并转 PDF 坐标。</summary>
+    private sealed record PendingLink(
+        double Left, double Right, double Top, double Bottom, string? Uri, string? Anchor);
+
     private sealed class AtomicPiece
     {
         public string Text = "";
@@ -133,7 +164,10 @@ internal sealed partial class LayoutEngine
         public UnsupportedObjectNode? Unsupported;
         public PdfImageSource? Image;
         public double ImageHeight;
+        public ImageCrop? ImageCrop;
         public bool IsFloatingImage;
+        public LinkTarget? Link;
+        public string? Bookmark;
     }
 
     private sealed class LayoutLine
@@ -149,24 +183,34 @@ internal sealed partial class LayoutEngine
 
     private List<AtomicPiece> ExpandInlines(IReadOnlyList<InlineNode> inlines, ResolvedParagraph paragraph,
         string? numberingPrefix)
+        => ExpandInlines(inlines, paragraph, numberingPrefix, null);
+
+    private List<AtomicPiece> ExpandInlines(IReadOnlyList<InlineNode> inlines, ResolvedParagraph paragraph,
+        string? numberingPrefix, LinkTarget? link)
     {
         var pieces = new List<AtomicPiece>();
         if (!string.IsNullOrEmpty(numberingPrefix))
-            AddTextPieces(pieces, numberingPrefix, paragraph.DefaultRun);
+            AddTextPieces(pieces, numberingPrefix, paragraph.DefaultRun, link);
         foreach (var inline in inlines)
-            ExpandInline(inline, paragraph, pieces);
+            ExpandInline(inline, paragraph, pieces, link);
         return pieces;
     }
 
-    private void ExpandInline(InlineNode inline, ResolvedParagraph paragraph, List<AtomicPiece> pieces)
+    private void ExpandInline(InlineNode inline, ResolvedParagraph paragraph, List<AtomicPiece> pieces,
+        LinkTarget? link)
     {
         switch (inline)
         {
             case RunNode run:
-                AddTextPieces(pieces, run.Text, _styles.ResolveRun(run.Properties, paragraph));
+                AddTextPieces(pieces, run.Text, _styles.ResolveRun(run.Properties, paragraph), link);
                 break;
             case TabNode tab:
-                pieces.Add(new AtomicPiece { IsTab = true, Run = _styles.ResolveRun(tab.Properties, paragraph) });
+                pieces.Add(new AtomicPiece
+                {
+                    IsTab = true,
+                    Run = _styles.ResolveRun(tab.Properties, paragraph),
+                    Link = link,
+                });
                 break;
             case BreakNode br:
                 pieces.Add(new AtomicPiece
@@ -179,12 +223,22 @@ internal sealed partial class LayoutEngine
             case FieldNode field:
                 string instruction = field.Instruction.ToUpperInvariant();
                 if (instruction.Contains("NUMPAGES", StringComparison.Ordinal))
-                    AddTextPieces(pieces, (_knownTotalPages > 0 ? _knownTotalPages : 1).ToString(Inv), paragraph.DefaultRun);
+                    AddTextPieces(pieces, (_knownTotalPages > 0 ? _knownTotalPages : 1).ToString(Inv),
+                        paragraph.DefaultRun, link);
                 else if (instruction.Contains("PAGE", StringComparison.Ordinal))
-                    AddTextPieces(pieces, _currentPageNumber.ToString(Inv), paragraph.DefaultRun);
+                    AddTextPieces(pieces, _currentPageNumber.ToString(Inv), paragraph.DefaultRun, link);
                 else
                     foreach (var child in field.CachedResult)
-                        ExpandInline(child, paragraph, pieces);
+                        ExpandInline(child, paragraph, pieces, link);
+                break;
+            case HyperlinkNode hyperlink:
+                // 内层嵌套超链接不覆盖外层目标
+                LinkTarget target = link ?? new LinkTarget(hyperlink.Uri, hyperlink.Anchor);
+                foreach (var child in hyperlink.Children)
+                    ExpandInline(child, paragraph, pieces, target);
+                break;
+            case BookmarkNode bookmark:
+                pieces.Add(new AtomicPiece { Bookmark = bookmark.Name, Run = paragraph.DefaultRun, Width = 0 });
                 break;
             case ImageNode image:
                 pieces.Add(new AtomicPiece
@@ -193,7 +247,9 @@ internal sealed partial class LayoutEngine
                     Width = image.Width,
                     Image = image.Image,
                     ImageHeight = image.Height,
+                    ImageCrop = image.Crop,
                     IsFloatingImage = image.IsFloating,
+                    Link = link,
                 });
                 break;
             case UnsupportedObjectNode unsupported:
@@ -228,7 +284,7 @@ internal sealed partial class LayoutEngine
         }
     }
 
-    private void AddTextPieces(List<AtomicPiece> pieces, string text, ResolvedRun run)
+    private void AddTextPieces(List<AtomicPiece> pieces, string text, ResolvedRun run, LinkTarget? link = null)
     {
         if (string.IsNullOrEmpty(text)) return;
         FontSource font = GetFont(run);
@@ -246,7 +302,7 @@ internal sealed partial class LayoutEngine
                 pieces.Add(new AtomicPiece
                 {
                     Text = token, Run = run, Glyphs = glyphs,
-                    Width = _fonts.MeasureWidth(glyphs, font, run.FontSize), IsSpace = true,
+                    Width = _fonts.MeasureWidth(glyphs, font, run.FontSize), IsSpace = true, Link = link,
                 });
                 continue;
             }
@@ -260,7 +316,7 @@ internal sealed partial class LayoutEngine
                 pieces.Add(new AtomicPiece
                 {
                     Text = token, Run = run, Glyphs = glyphs,
-                    Width = _fonts.MeasureWidth(glyphs, font, run.FontSize),
+                    Width = _fonts.MeasureWidth(glyphs, font, run.FontSize), Link = link,
                 });
                 continue;
             }
@@ -270,7 +326,7 @@ internal sealed partial class LayoutEngine
             pieces.Add(new AtomicPiece
             {
                 Text = single, Run = run, Glyphs = singleGlyphs,
-                Width = _fonts.MeasureWidth(singleGlyphs, font, run.FontSize),
+                Width = _fonts.MeasureWidth(singleGlyphs, font, run.FontSize), Link = link,
             });
             i++;
         }
@@ -344,7 +400,7 @@ internal sealed partial class LayoutEngine
                     pieceWidth = piece.Width;
                 }
             }
-            if (!piece.IsSpace && x + pieceWidth > limit && current.Items.Count > 0)
+            if (!piece.IsSpace && piece.Bookmark is null && x + pieceWidth > limit && current.Items.Count > 0)
             {
                 Flush();
                 x = 0;
@@ -506,14 +562,33 @@ internal sealed partial class LayoutEngine
             runGlyphs.Clear();
         }
 
+        // 同一行内属于同一超链接的片段合并为一个矩形
+        var linkRects = new Dictionary<LinkTarget, (double Left, double Right)>();
+        void TrackLink(AtomicPiece piece, double left, double right)
+        {
+            if (piece.Link is null || right <= left) return;
+            if (linkRects.TryGetValue(piece.Link, out var existing))
+                linkRects[piece.Link] = (Math.Min(existing.Left, left), Math.Max(existing.Right, right));
+            else
+                linkRects[piece.Link] = (left, right);
+        }
+
         foreach (var (relativeX, piece) in line.Items)
         {
+            double x = startX + relativeX;
+            if (piece.Bookmark is not null)
+            {
+                // 书签目标：取所在行顶部（PDF 坐标系）作为跳转落点，同名书签以首次出现为准
+                Flush();
+                _bookmarks.TryAdd(piece.Bookmark, (_currentPageIndex, page.Height - topY));
+                continue;
+            }
             if (piece.IsTab)
             {
                 Flush();
                 continue;
             }
-            double x = startX + relativeX;
+            TrackLink(piece, x, x + piece.Width);
             FontSource font = GetFont(piece.Run);
 
             if (piece.Image is not null)
@@ -523,7 +598,7 @@ internal sealed partial class LayoutEngine
                     _warnings.Add("浮动图片已降级为行内排版。");
                 page.Commands.Add(new DrawImageCommand(
                     x, page.Height - (topY + piece.ImageHeight),
-                    piece.Width, piece.ImageHeight, piece.Image));
+                    piece.Width, piece.ImageHeight, piece.Image, piece.ImageCrop));
                 continue;
             }
 
@@ -561,6 +636,9 @@ internal sealed partial class LayoutEngine
             runWidth += piece.Width;
         }
         Flush();
+
+        foreach (var (target, rect) in linkRects)
+            page.Links.Add(new PendingLink(rect.Left, rect.Right, topY, topY + lineHeight, target.Uri, target.Anchor));
     }
 
     // ---------------- 页眉页脚 ----------------
@@ -572,6 +650,7 @@ internal sealed partial class LayoutEngine
             firstIndex--;
 
         var savedPages = _pages;
+        int savedPageIndex = _currentPageIndex;
         try
         {
             for (int p = firstIndex; p < savedPages.Count; p++)
@@ -588,6 +667,7 @@ internal sealed partial class LayoutEngine
                     : section.FooterDefaultId;
 
                 _currentPageNumber = pageNo;
+                _currentPageIndex = p;
                 _knownTotalPages = totalPages;
                 _pages = new List<PageBuilder> { savedPages[p] };
 
@@ -616,7 +696,43 @@ internal sealed partial class LayoutEngine
         {
             _pages = savedPages;
             _currentPageNumber = _pageNumbers[^1];
+            _currentPageIndex = savedPageIndex;
         }
+    }
+
+    /// <summary>
+    /// 全部页面排完后统一把待定链接矩形转为 PDF 链接注释：
+    /// 外部链接校验协议，内部链接解析书签所在页与纵向位置（缺目标时告警并跳过）。
+    /// </summary>
+    private void FinalizeAnnotations()
+    {
+        var resolved = new List<List<PdfLinkAnnotation>>(_pages.Count);
+        foreach (var page in _pages)
+        {
+            var annotations = new List<PdfLinkAnnotation>();
+            double pageHeight = page.Height;
+            foreach (var link in page.Links)
+            {
+                if (link.Right - link.Left < 0.5) continue;
+                double bottom = pageHeight - link.Bottom;
+                double top = pageHeight - link.Top;
+                if (link.Uri is not null)
+                {
+                    annotations.Add(new PdfLinkAnnotation(link.Left, bottom, link.Right, top, link.Uri, null));
+                }
+                else if (link.Anchor is not null)
+                {
+                    if (_bookmarks.TryGetValue(link.Anchor, out var dest))
+                        annotations.Add(new PdfLinkAnnotation(
+                            link.Left, bottom, link.Right, top, null,
+                            new PdfDestination(dest.PageIndex, 0, dest.Top)));
+                    else
+                        _warnings.Add($"内部超链接指向的书签不存在：{link.Anchor}。");
+                }
+            }
+            resolved.Add(annotations);
+        }
+        _pageAnnotations = resolved;
     }
 
     private sealed class PageBuilder
@@ -624,6 +740,7 @@ internal sealed partial class LayoutEngine
         public double Width { get; }
         public double Height { get; }
         public List<DrawCommand> Commands { get; } = new();
+        public List<PendingLink> Links { get; } = new();
 
         public PageBuilder(double width, double height)
         {

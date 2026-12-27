@@ -183,7 +183,7 @@ public sealed class ImageConversionTests
 
     // ---------------- 最小合法 PNG / JPEG 字节生成（无外部依赖） ----------------
 
-    private static byte[] MakeRgbaPng(int width, int height)
+    internal static byte[] MakeRgbaPng(int width, int height)
         => MakeRgbaPngWithFilters(height, width);
 
     private static byte[] MakeRgbaPngWithFilters(int rows, int width)
@@ -206,7 +206,7 @@ public sealed class ImageConversionTests
         return MakePng(width, rows, 6, 4, null, null, rowData, filters);
     }
 
-    private static byte[] MakeRgbPng(int width, int height)
+    internal static byte[] MakeRgbPng(int width, int height)
     {
         var rows = new byte[height][];
         for (int y = 0; y < height; y++)
@@ -341,7 +341,7 @@ public sealed class ImageConversionTests
     }
 
     /// <summary>标准最小 1x1 灰度 baseline JPEG（SOI/APP0/DQT/SOF0/DHT/SOS/EOI）。</summary>
-    private static byte[] MakeMinimalJpeg()
+    internal static byte[] MakeMinimalJpeg()
     {
         using var ms = new MemoryStream();
         void W(params byte[] bytes) => ms.Write(bytes, 0, bytes.Length);

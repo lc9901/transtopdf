@@ -55,8 +55,18 @@ internal sealed record BreakNode(RunProperties Properties, bool PageBreak) : Inl
 
 internal sealed record FieldNode(string Instruction, List<InlineNode> CachedResult) : InlineNode;
 
-/// <summary>可直接嵌入 PDF 的内联插图；Width/Height 已换算为 PDF point。</summary>
-internal sealed record ImageNode(PdfImageSource Image, double Width, double Height, bool IsFloating) : InlineNode;
+/// <summary>可直接嵌入 PDF 的内联插图；Width/Height 已换算为 PDF point，Crop 为可选的源图裁剪区域。</summary>
+internal sealed record ImageNode(
+    PdfImageSource Image, double Width, double Height, bool IsFloating, ImageCrop? Crop = null) : InlineNode;
+
+/// <summary>
+/// 超链接节点：Uri 为通过协议白名单校验的外部地址，Anchor 为文档内书签名称，二者至少一个非空。
+/// 布局阶段按行拆分并记录每段矩形，最终写成 PDF /Link 注释。
+/// </summary>
+internal sealed record HyperlinkNode(string? Uri, string? Anchor, List<InlineNode> Children) : InlineNode;
+
+/// <summary>书签起点（w:bookmarkStart）；布局阶段记录所在页与纵向位置，作为内部链接目标。</summary>
+internal sealed record BookmarkNode(string Name) : InlineNode;
 
 /// <summary>不受支持的图形/对象占位标记，按 ConversionOptions.ImageFallback 处理。</summary>
 internal sealed record UnsupportedObjectNode(string Kind) : InlineNode;

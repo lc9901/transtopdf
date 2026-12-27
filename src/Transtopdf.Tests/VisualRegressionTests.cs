@@ -1,0 +1,151 @@
+using System.Text;
+using Xunit;
+using Xunit.Abstractions;
+
+namespace Transtopdf.Tests;
+
+/// <summary>
+/// S1–S6 验收样本的视觉回归与长文档稳定性测试。
+/// 基线页图位于 tests/baselines/（150 DPI RGB PNG），由 TRANSTOPDF_UPDATE_BASELINES=1 生成。
+/// 说明：基线绑定当前宿主字体集（SimHei 等系统字体），更换字体环境需重新生成基线并在 PROGRESS.md 记录。
+/// </summary>
+[Collection("Pdfium")]
+public sealed class VisualRegressionTests
+{
+    private readonly PdfiumFixture _pdfium;
+    private readonly ITestOutputHelper _output;
+    public VisualRegressionTests(PdfiumFixture pdfium, ITestOutputHelper output)
+    {
+        _pdfium = pdfium;
+        _output = output;
+    }
+
+    /// <summary>渲染 DPI：与 doc/03 基线约定一致。</summary>
+    private const double RenderDpi = 150;
+    /// <summary>单像素任一通道差异超过该值视为不同像素。</summary>
+    private const int ChannelTolerance = 24;
+    /// <summary>不同像素占全页比例超过该阈值判定回归。</summary>
+    private const double MaxDiffPixelRatio = 0.002;
+
+    [Theory]
+    [InlineData("S1", 1)]
+    [InlineData("S2", 3)]
+    [InlineData("S3", 1)]
+    [InlineData("S4", 2)]
+    [InlineData("S5", 1)]
+    public void Samples_MatchVisualBaselines(string sampleId, int expectedPages)
+    {
+        using var docx = VisualSamples.Build(sampleId);
+        using var pdf = new MemoryStream();
+        DocxConverter.Convert(docx, pdf);
+        byte[] bytes = pdf.ToArray();
+
+        var pages = PdfiumHelper.RenderPagesRgb(bytes, RenderDpi);
+        Assert.Equal(expectedPages, pages.Count);
+        int fontRaw = PdfiumHelper.ExtractFontStreamLengths(bytes).Sum();
+        int fontCompressed = PdfiumHelper.ExtractFontStreamCompressedLengths(bytes).Sum();
+        _output.WriteLine($"[{sampleId}] 页数={pages.Count} PDF大小={bytes.Length}B 字体流(压缩)={fontCompressed}B 字体流(解压)={fontRaw}B 首张渲染={pages[0].Width}x{pages[0].Height}");
+
+        string root = FindRepoRoot();
+        string baselineDir = Path.Combine(root, "tests", "baselines");
+        bool update = Environment.GetEnvironmentVariable("TRANSTOPDF_UPDATE_BASELINES") == "1";
+
+        for (int i = 0; i < pages.Count; i++)
+        {
+            var page = pages[i];
+            string baselinePath = Path.Combine(baselineDir, $"{sampleId}-p{i + 1}.png");
+            byte[] actualPng = TestPng.EncodeRgb(page.Width, page.Height, page.Rgb);
+
+            if (update)
+            {
+                Directory.CreateDirectory(baselineDir);
+                File.WriteAllBytes(baselinePath, actualPng);
+                continue;
+            }
+
+            if (!File.Exists(baselinePath))
+                Assert.Fail($"缺少视觉基线 {baselinePath}；请以 TRANSTOPDF_UPDATE_BASELINES=1 重新生成并提交。");
+
+            var baseline = TestPng.DecodeRgb(File.ReadAllBytes(baselinePath));
+            Assert.Equal(baseline.Width, page.Width);
+            Assert.Equal(baseline.Height, page.Height);
+
+            var (diffPixels, diffImage) = Compare(baseline.Rgb, page.Rgb, page.Width, page.Height);
+            double ratio = (double)diffPixels / (page.Width * page.Height);
+            if (ratio > MaxDiffPixelRatio)
+            {
+                string outDir = Path.Combine(root, "scripts", "tmp", "visual");
+                Directory.CreateDirectory(outDir);
+                string prefix = Path.Combine(outDir, $"{sampleId}-p{i + 1}");
+                File.WriteAllBytes(prefix + ".actual.png", actualPng);
+                File.WriteAllBytes(prefix + ".diff.png", TestPng.EncodeRgb(page.Width, page.Height, diffImage));
+                Assert.Fail($"{sampleId} 第 {i + 1} 页视觉回归差异 {ratio:P3}（{diffPixels} 像素），" +
+                            $"超过阈值 {MaxDiffPixelRatio:P3}。差异图已输出到 {prefix}.diff.png");
+            }
+        }
+    }
+
+    [Fact]
+    public void S6_LongDocument_OverHundredPagesAndRasterizes()
+    {
+        using var docx = VisualSamples.Build("S6");
+        using var pdf = new MemoryStream();
+        DocxConverter.Convert(docx, pdf);
+        byte[] bytes = pdf.ToArray();
+
+        string text = PdfiumHelper.ExtractTextWithPdfium(bytes, out int pageCount);
+        _output.WriteLine($"[S6] 页数={pageCount} PDF大小={bytes.Length}B 抽取字符数={text.Length}");
+        Assert.True(pageCount >= 100, $"S6 长文档应不少于 100 页，实际 {pageCount} 页。");
+        Assert.Contains("第 1 段", text);
+        Assert.Contains("长文档结束标记", text);
+
+        // 全部页面可被 PDFium 正常解析与光栅化，验证 xref 与页面树完整
+        Assert.Equal(0, PdfiumHelper.CountImageObjectsAndRender(bytes));
+
+        string raw = Encoding.Latin1.GetString(bytes);
+        Assert.Contains("xref", raw);
+        Assert.Contains("startxref", raw);
+        Assert.Contains("trailer", raw);
+    }
+
+    private static (int DiffPixels, byte[] DiffImage) Compare(byte[] expected, byte[] actual, int width, int height)
+    {
+        int pixelCount = width * height;
+        byte[] diff = new byte[pixelCount * 3];
+        int changed = 0;
+        for (int i = 0; i < pixelCount; i++)
+        {
+            int o = i * 3;
+            int dr = Math.Abs(expected[o] - actual[o]);
+            int dg = Math.Abs(expected[o + 1] - actual[o + 1]);
+            int db = Math.Abs(expected[o + 2] - actual[o + 2]);
+            if (dr > ChannelTolerance || dg > ChannelTolerance || db > ChannelTolerance)
+            {
+                changed++;
+                diff[o] = 255;
+                diff[o + 1] = 0;
+                diff[o + 2] = 0;
+            }
+            else
+            {
+                byte gray = (byte)((expected[o] + expected[o + 1] + expected[o + 2]) / 6 + 191);
+                diff[o] = gray;
+                diff[o + 1] = gray;
+                diff[o + 2] = gray;
+            }
+        }
+        return (changed, diff);
+    }
+
+    private static string FindRepoRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "src", "Transtopdf.sln")))
+                return dir.FullName;
+            dir = dir.Parent;
+        }
+        throw new InvalidOperationException("未能定位仓库根目录（src/Transtopdf.sln）。");
+    }
+}

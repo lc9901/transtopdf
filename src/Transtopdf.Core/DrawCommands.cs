@@ -193,16 +193,68 @@ public sealed class PdfImageSource
         => (data[offset] << 24) | (data[offset + 1] << 16) | (data[offset + 2] << 8) | data[offset + 3];
 }
 
-/// <summary>按左下角原点坐标系放置一张位图。</summary>
+/// <summary>
+/// 图片裁剪区域：四边各自裁掉的源图比例（0..1），Left/Right 为水平方向，Top/Bottom 为垂直方向。
+/// 要求 Left+Right &lt; 1 且 Top+Bottom &lt; 1，否则视为无效裁剪。
+/// </summary>
+public readonly record struct ImageCrop(double Left, double Top, double Right, double Bottom)
+{
+    public bool IsEmpty => Left <= 0 && Top <= 0 && Right <= 0 && Bottom <= 0;
+    public double VisibleWidth => 1 - Left - Right;
+    public double VisibleHeight => 1 - Top - Bottom;
+    public bool IsValid => Left >= 0 && Top >= 0 && Right >= 0 && Bottom >= 0 &&
+                           VisibleWidth > 1e-6 && VisibleHeight > 1e-6;
+}
+
+/// <summary>按左下角原点坐标系放置一张位图；Crop 非空时只显示源图裁剪后的区域。</summary>
 public sealed record DrawImageCommand(
     double X,
     double Y,
     double Width,
     double Height,
-    PdfImageSource Image) : DrawCommand;
+    PdfImageSource Image,
+    ImageCrop? Crop = null) : DrawCommand;
 
-/// <summary>单页绘制指令集合。</summary>
+/// <summary>内部跳转目标：目标页索引（从 0 起）与 PDF 坐标系下的落点。</summary>
+public sealed record PdfDestination(int PageIndex, double X, double Y);
+
+/// <summary>
+/// 链接注释：矩形以 PDF point 表示（原点左下），<see cref="Uri"/> 与 <see cref="Destination"/> 二选一。
+/// </summary>
+public sealed record PdfLinkAnnotation(
+    double Left,
+    double Bottom,
+    double Right,
+    double Top,
+    string? Uri,
+    PdfDestination? Destination);
+
+/// <summary>
+/// 外部超链接协议白名单：仅允许 http / https / mailto。
+/// 解析层与写入层都必须调用，防止 file: 等本地协议注入。
+/// </summary>
+public static class LinkUriPolicy
+{
+    /// <summary>校验并规范化（去首尾空白）外部链接；协议不在白名单内返回 false。</summary>
+    public static bool TryNormalize(string? raw, out string normalized)
+    {
+        normalized = string.Empty;
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        string candidate = raw.Trim();
+        if (!Uri.TryCreate(candidate, UriKind.Absolute, out Uri? uri)) return false;
+        if (uri.Scheme != Uri.UriSchemeHttp &&
+            uri.Scheme != Uri.UriSchemeHttps &&
+            uri.Scheme != "mailto")
+            return false;
+        if (uri.Scheme != "mailto" && string.IsNullOrEmpty(uri.Host)) return false;
+        normalized = candidate;
+        return true;
+    }
+}
+
+/// <summary>单页绘制指令集合；Annotations 为可选的链接注释列表。</summary>
 public sealed record PdfPage(
     double Width,
     double Height,
-    IReadOnlyList<DrawCommand> Commands);
+    IReadOnlyList<DrawCommand> Commands,
+    IReadOnlyList<PdfLinkAnnotation>? Annotations = null);

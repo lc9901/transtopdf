@@ -1,0 +1,407 @@
+using DocumentFormat.OpenXml;
+using DocumentFormat.OpenXml.Packaging;
+using DocumentFormat.OpenXml.Wordprocessing;
+using A = DocumentFormat.OpenXml.Drawing;
+using Pic = DocumentFormat.OpenXml.Drawing.Pictures;
+using Wp = DocumentFormat.OpenXml.Drawing.Wordprocessing;
+
+namespace Transtopdf.Tests;
+
+/// <summary>
+/// S1–S6 合成验收样本（OpenXml SDK 构造，确定性内容，用于视觉回归基线与端到端回归）。
+/// 与真实 Word 样本相比结构等价但更可控；真实样本到位后可替换 Build 实现而无需改基线比对逻辑。
+/// </summary>
+internal static class VisualSamples
+{
+    public static MemoryStream Build(string sampleId) => sampleId switch
+    {
+        "S1" => BuildS1Text(),
+        "S2" => BuildS2Table(),
+        "S3" => BuildS3Images(),
+        "S4" => BuildS4Sections(),
+        "S5" => BuildS5HeaderTocLinks(),
+        "S6" => BuildS6LongDocument(),
+        _ => throw new ArgumentOutOfRangeException(nameof(sampleId), sampleId, "未知样本编号。"),
+    };
+
+    // ---------------- 通用构造辅助 ----------------
+
+    private static RunProperties RunProps(bool bold = false, bool italic = false, int? halfPoints = null,
+        string? color = null, bool underline = false)
+    {
+        var rPr = new RunProperties();
+        if (bold) rPr.AppendChild(new Bold());
+        if (italic) rPr.AppendChild(new Italic());
+        if (color is not null) rPr.AppendChild(new Color { Val = color });
+        if (halfPoints.HasValue) rPr.AppendChild(new FontSize { Val = halfPoints.Value.ToString() });
+        if (underline) rPr.AppendChild(new Underline { Val = UnderlineValues.Single });
+        return rPr;
+    }
+
+    private static Run TextRun(string text, RunProperties? rPr = null)
+    {
+        var run = new Run();
+        if (rPr is not null) run.AppendChild(rPr);
+        run.AppendChild(new Text(text) { Space = SpaceProcessingModeValues.Preserve });
+        return run;
+    }
+
+    private static Paragraph Para(string text, Action<ParagraphProperties>? configureP = null,
+        Func<RunProperties>? configureR = null)
+    {
+        var p = new Paragraph();
+        if (configureP is not null)
+        {
+            var pPr = new ParagraphProperties();
+            configureP(pPr);
+            p.AppendChild(pPr);
+        }
+        p.AppendChild(TextRun(text, configureR?.Invoke()));
+        return p;
+    }
+
+    private static SectionProperties PortraitSection() => new(
+        new PageSize { Width = 11906, Height = 16838 },
+        new PageMargin { Top = 1440, Bottom = 1440, Left = 1440, Right = 1440 });
+
+    private static MemoryStream Finish(DocumentPackage doc, SectionProperties finalSection)
+    {
+        doc.Body.AppendChild(finalSection);
+        doc.Main.Document!.Save();
+        doc.Package.Dispose();
+        doc.Stream.Position = 0;
+        return doc.Stream;
+    }
+
+    private sealed class DocumentPackage
+    {
+        public MemoryStream Stream { get; } = new();
+        public WordprocessingDocument Package { get; }
+        public MainDocumentPart Main { get; }
+        public Body Body { get; }
+
+        public DocumentPackage()
+        {
+            Package = WordprocessingDocument.Create(Stream, WordprocessingDocumentType.Document);
+            Main = Package.AddMainDocumentPart();
+            Main.Document = new Document();
+            Body = Main.Document.AppendChild(new Body())!;
+        }
+    }
+
+    // ---------------- S1：纯中文文本与样式 ----------------
+
+    private static MemoryStream BuildS1Text()
+    {
+        var doc = new DocumentPackage();
+        var body = doc.Body;
+
+        body.AppendChild(Para("综合验收样本一：中文排版基线",
+            pp => { pp.AppendChild(new Justification { Val = JustificationValues.Center }); pp.AppendChild(new SpacingBetweenLines { After = "240" }); },
+            () => RunProps(bold: true, halfPoints: 44)));
+
+        body.AppendChild(Para("一、段落对齐与行距",
+            pp => pp.AppendChild(new SpacingBetweenLines { Before = "200", After = "120" }),
+            () => RunProps(bold: true, halfPoints: 30, color: "1F4E79")));
+
+        body.AppendChild(Para(
+            "这是一段用于验证两端对齐、首行缩进与行距排版的中文正文。文档转换引擎需要在进程内完成 OOXML 解析、样式继承、字形整形、断行与分页，并把中文字体按实际使用字形裁剪为子集后嵌入 PDF，确保文本可检索、可复制且文件体积可控。",
+            pp =>
+            {
+                pp.AppendChild(new Justification { Val = JustificationValues.Both });
+                pp.AppendChild(new Indentation { FirstLine = "420" });
+                pp.AppendChild(new SpacingBetweenLines { Line = "360", LineRule = LineSpacingRuleValues.Auto, After = "120" });
+            }));
+
+        body.AppendChild(Para(
+            "居中对齐段落：用于验证对齐偏移计算，以及中英文混排 Host 2026 与数字 0123456789 的字距表现。",
+            pp => { pp.AppendChild(new Justification { Val = JustificationValues.Center }); pp.AppendChild(new SpacingBetweenLines { After = "120" }); }));
+
+        body.AppendChild(Para(
+            "右对齐段落：用于验证右边界对齐与右侧缩进共同作用时的落点。",
+            pp => { pp.AppendChild(new Justification { Val = JustificationValues.Right }); pp.AppendChild(new SpacingBetweenLines { After = "120" }); }));
+
+        // 混合字符样式：常规 + 加粗 + 彩色下划线 + 斜体
+        var mixed = new Paragraph();
+        mixed.AppendChild(new ParagraphProperties(new SpacingBetweenLines { Line = "300", LineRule = LineSpacingRuleValues.Auto, After = "160" }));
+        mixed.AppendChild(TextRun("混合样式："));
+        mixed.AppendChild(TextRun("加粗文字", RunProps(bold: true)));
+        mixed.AppendChild(TextRun("，"));
+        mixed.AppendChild(TextRun("蓝色下划线", RunProps(color: "0563C1", underline: true)));
+        mixed.AppendChild(TextRun("，"));
+        mixed.AppendChild(TextRun("斜体文字", RunProps(italic: true)));
+        mixed.AppendChild(TextRun("，以及红色强调内容。", RunProps(color: "C00000")));
+        body.AppendChild(mixed);
+
+        body.AppendChild(Para("二、多级缩进",
+            pp => pp.AppendChild(new SpacingBetweenLines { Before = "200", After = "100" }),
+            () => RunProps(bold: true, halfPoints: 26)));
+
+        body.AppendChild(Para(
+            "左侧缩进一段：缩进量用于检验文本起点与右边界的联动，文本过宽时应自动换行而不是溢出页面边界。",
+            pp => { pp.AppendChild(new Indentation { Left = "720" }); pp.AppendChild(new SpacingBetweenLines { After = "100" }); }));
+
+        body.AppendChild(Para(
+            "左右同时缩进一段：两侧均留出空白，可观察段落宽度收窄后的换行结果。",
+            pp => { pp.AppendChild(new Indentation { Left = "720", Right = "720" }); pp.AppendChild(new SpacingBetweenLines { After = "100" }); }));
+
+        body.AppendChild(Para(
+            "样本一结束。剩余区域可用于确认空白页面与页边距的正确留白。",
+            pp => pp.AppendChild(new SpacingBetweenLines { Before = "240" })));
+
+        return Finish(doc, PortraitSection());
+    }
+
+    // ---------------- S2：多页表格 ----------------
+
+    private static MemoryStream BuildS2Table()
+    {
+        var doc = new DocumentPackage();
+        var body = doc.Body;
+
+        body.AppendChild(Para("综合验收样本二：多页表格",
+            pp => { pp.AppendChild(new Justification { Val = JustificationValues.Center }); pp.AppendChild(new SpacingBetweenLines { After = "200" }); },
+            () => RunProps(bold: true, halfPoints: 36)));
+
+        var table = new Table();
+        var tblPr = new TableProperties(
+            new TableWidth { Width = "9026", Type = TableWidthUnitValues.Dxa },
+            new TableBorders(
+                new TopBorder { Val = BorderValues.Single, Size = 8, Color = "7F7F7F" },
+                new BottomBorder { Val = BorderValues.Single, Size = 8, Color = "7F7F7F" },
+                new LeftBorder { Val = BorderValues.Single, Size = 8, Color = "7F7F7F" },
+                new RightBorder { Val = BorderValues.Single, Size = 8, Color = "7F7F7F" },
+                new InsideHorizontalBorder { Val = BorderValues.Single, Size = 6, Color = "BFBFBF" },
+                new InsideVerticalBorder { Val = BorderValues.Single, Size = 6, Color = "BFBFBF" }));
+        table.AppendChild(tblPr);
+        table.AppendChild(new TableGrid(
+            new GridColumn { Width = "1400" },
+            new GridColumn { Width = "2600" },
+            new GridColumn { Width = "5026" }));
+
+        var header = new TableRow(new TableRowProperties(new TableHeader()));
+        header.AppendChild(TableCell("序号", shading: "D9E2F3", bold: true, center: true));
+        header.AppendChild(TableCell("项目名称", shading: "D9E2F3", bold: true, center: true));
+        header.AppendChild(TableCell("说明文字", shading: "D9E2F3", bold: true, center: true));
+        table.AppendChild(header);
+
+        for (int i = 1; i <= 45; i++)
+        {
+            var row = new TableRow();
+            row.AppendChild(TableCell(i.ToString(), center: true));
+            row.AppendChild(TableCell($"验收条目 {(i - 1) % 6 + 1}"));
+            row.AppendChild(TableCell($"第 {i} 行：用于验证跨页重复表头、边框与底纹渲染的表格说明文字。"));
+            table.AppendChild(row);
+
+            if (i == 6)
+            {
+                // 横向合并单元格（gridSpan = 2）
+                var merged = new TableRow();
+                merged.AppendChild(TableCell("合并说明"));
+                var spanCell = new TableCell(
+                    new TableCellProperties(new GridSpan { Val = 2 }, new Shading { Val = ShadingPatternValues.Clear, Fill = "FFF2CC" }),
+                    new Paragraph(new Run(new Text("横向合并两列的整行说明文字，覆盖 6 行之后的分页区域。"))));
+                merged.AppendChild(spanCell);
+                table.AppendChild(merged);
+            }
+        }
+
+        body.AppendChild(table);
+        return Finish(doc, PortraitSection());
+    }
+
+    private static TableCell TableCell(string text, string? shading = null, bool bold = false, bool center = false)
+    {
+        var tcPr = new TableCellProperties();
+        if (shading is not null)
+            tcPr.AppendChild(new Shading { Val = ShadingPatternValues.Clear, Fill = shading });
+        var cell = new TableCell(tcPr);
+        var paragraph = new Paragraph();
+        if (center)
+            paragraph.AppendChild(new ParagraphProperties(new Justification { Val = JustificationValues.Center }));
+        paragraph.AppendChild(TextRun(text, RunProps(bold: bold, halfPoints: 21)));
+        cell.AppendChild(paragraph);
+        return cell;
+    }
+
+    // ---------------- S3：图文混排 ----------------
+
+    private static MemoryStream BuildS3Images()
+    {
+        var doc = new DocumentPackage();
+        var body = doc.Body;
+
+        body.AppendChild(Para("综合验收样本三：图文混排",
+            pp => { pp.AppendChild(new Justification { Val = JustificationValues.Center }); pp.AppendChild(new SpacingBetweenLines { After = "200" }); },
+            () => RunProps(bold: true, halfPoints: 36)));
+
+        body.AppendChild(Para("下图 1：32×24 像素 RGB PNG，以 120×90 pt 等比放置，可见颜色渐变。"));
+        body.AppendChild(ImageParagraph(doc, ImageConversionTests.MakeRgbPng(32, 24), ImagePartType.Png, 120, 90));
+
+        body.AppendChild(Para("下图 2：1×1 灰度 JPEG 透传，以 60×60 pt 放大显示。"));
+        body.AppendChild(ImageParagraph(doc, ImageConversionTests.MakeMinimalJpeg(), ImagePartType.Jpeg, 60, 60));
+
+        body.AppendChild(Para("下图 3：4×4 RGBA PNG（含透明通道），以 80×80 pt 放置。"));
+        body.AppendChild(ImageParagraph(doc, ImageConversionTests.MakeRgbaPng(4, 4), ImagePartType.Png, 80, 80));
+
+        body.AppendChild(Para("下图 4：同上 RGB 渐变图经 a:srcRect 裁掉左半后，以 60×90 pt 放置。"));
+        body.AppendChild(ImageParagraph(doc, ImageConversionTests.MakeRgbPng(32, 24), ImagePartType.Png, 60, 90, leftCrop: 50000));
+
+        body.AppendChild(Para("图后说明：所有图片均按行内对象参与行高计算与分页。"));
+        return Finish(doc, PortraitSection());
+    }
+
+    private static Paragraph ImageParagraph(DocumentPackage doc, byte[] bytes, PartTypeInfo contentType,
+        long widthPt, long heightPt, int leftCrop = 0)
+    {
+        var imagePart = doc.Main.AddImagePart(contentType);
+        imagePart.FeedData(new MemoryStream(bytes));
+        string rId = doc.Main.GetIdOfPart(imagePart);
+        return new Paragraph(new Run(BuildDrawing(rId, widthPt, heightPt, leftCrop)));
+    }
+
+    private static Drawing BuildDrawing(string rId, long widthPt, long heightPt, int leftCrop = 0)
+    {
+        long cx = widthPt * 12700;
+        long cy = heightPt * 12700;
+        var blipFill = new Pic.BlipFill(new A.Blip { Embed = rId });
+        if (leftCrop > 0)
+        {
+            var srcRect = new A.SourceRectangle();
+            srcRect.SetAttribute(new OpenXmlAttribute("l", string.Empty, leftCrop.ToString()));
+            blipFill.AppendChild(srcRect);
+        }
+        blipFill.AppendChild(new A.Stretch(new A.FillRectangle()));
+        var picture = new Pic.Picture(
+            new Pic.NonVisualPictureProperties(
+                new Pic.NonVisualDrawingProperties { Id = 1U, Name = "SamplePicture" },
+                new Pic.NonVisualPictureDrawingProperties()),
+            blipFill,
+            new Pic.ShapeProperties(
+                new A.Transform2D(
+                    new A.Offset { X = 0, Y = 0 },
+                    new A.Extents { Cx = cx, Cy = cy }),
+                new A.PresetGeometry(new A.AdjustValueList()) { Preset = A.ShapeTypeValues.Rectangle }));
+        var inline = new Wp.Inline(
+            new Wp.Extent { Cx = cx, Cy = cy },
+            new Wp.EffectExtent(),
+            new Wp.DocProperties { Id = 1U, Name = "SamplePicture" },
+            new Wp.NonVisualGraphicFrameDrawingProperties(),
+            new A.Graphic(new A.GraphicData(picture)
+            { Uri = "http://schemas.openxmlformats.org/drawingml/2006/picture" }));
+        return new Drawing(inline);
+    }
+
+    // ---------------- S4：横竖混排 ----------------
+
+    private static MemoryStream BuildS4Sections()
+    {
+        var doc = new DocumentPackage();
+        var body = doc.Body;
+
+        // 第一节：纵向。OOXML 中节属性写在「该节最后一段」的 pPr/sectPr，后续段落属于下一节。
+        body.AppendChild(Para("纵向页面（第一节）",
+            null,
+            () => RunProps(bold: true, halfPoints: 32)));
+        body.AppendChild(Para("第一节正文：A4 纵向页面，页边距 72 pt。用于验证节切换时页面尺寸与正文起点重新计算。"));
+        body.AppendChild(new Paragraph(
+            new ParagraphProperties(PortraitSection()),
+            TextRun("第一节第二段：横向页面应从新的一页开始，且纸张宽高与纵向相反。")));
+
+        // 第二节内容
+        body.AppendChild(Para("横向页面（第二节）",
+            pp => pp.AppendChild(new Justification { Val = JustificationValues.Center }),
+            () => RunProps(bold: true, halfPoints: 32)));
+        body.AppendChild(Para("第二节正文：A4 横向页面，宽 841.9 pt、高 595.3 pt。用于验证多节不同纸型与方向。"));
+        body.AppendChild(Para("样式表与页码计数在节切换后应保持连续，不因新节而重置。"));
+
+        var landscape = new SectionProperties(
+            new PageSize { Width = 16838, Height = 11906, Orient = PageOrientationValues.Landscape },
+            new PageMargin { Top = 1080, Bottom = 1080, Left = 1440, Right = 1440 });
+        return Finish(doc, landscape);
+    }
+
+    // ---------------- S5：页眉页脚、目录域缓存与超链接 ----------------
+
+    private static MemoryStream BuildS5HeaderTocLinks()
+    {
+        var doc = new DocumentPackage();
+        var body = doc.Body;
+        var main = doc.Main;
+
+        var headerPart = main.AddNewPart<HeaderPart>();
+        headerPart.Header = new Header(Para("验收样本五 · 页眉",
+            pp => pp.AppendChild(new Justification { Val = JustificationValues.Center }),
+            () => RunProps(halfPoints: 18, color: "808080")));
+
+        var footerPart = main.AddNewPart<FooterPart>();
+        var footerParagraph = new Paragraph(new ParagraphProperties(new Justification { Val = JustificationValues.Center }));
+        footerParagraph.AppendChild(TextRun("第 "));
+        footerParagraph.AppendChild(new Run(new FieldChar { FieldCharType = FieldCharValues.Begin }));
+        footerParagraph.AppendChild(new Run(new FieldCode(" PAGE ") { Space = SpaceProcessingModeValues.Preserve }));
+        footerParagraph.AppendChild(new Run(new FieldChar { FieldCharType = FieldCharValues.Separate }));
+        footerParagraph.AppendChild(TextRun("1"));
+        footerParagraph.AppendChild(new Run(new FieldChar { FieldCharType = FieldCharValues.End }));
+        footerParagraph.AppendChild(TextRun(" 页"));
+        footerPart.Footer = new Footer(footerParagraph);
+
+        body.AppendChild(Para("目录",
+            pp => { pp.AppendChild(new Justification { Val = JustificationValues.Center }); pp.AppendChild(new SpacingBetweenLines { After = "200" }); },
+            () => RunProps(bold: true, halfPoints: 36)));
+
+        // TOC 域缓存：只渲染 separate 与 end 之间的缓存结果
+        var tocParagraph = new Paragraph();
+        tocParagraph.AppendChild(new Run(new FieldChar { FieldCharType = FieldCharValues.Begin }));
+        tocParagraph.AppendChild(new Run(new FieldCode(" TOC \\o \"1-3\" \\h \\z \\u ") { Space = SpaceProcessingModeValues.Preserve }));
+        tocParagraph.AppendChild(new Run(new FieldChar { FieldCharType = FieldCharValues.Separate }));
+        tocParagraph.AppendChild(TextRun("第一章 概述"));
+        tocParagraph.AppendChild(new Run(new FieldChar { FieldCharType = FieldCharValues.End }));
+        body.AppendChild(tocParagraph);
+
+        // 外部超链接（蓝色下划线）
+        var rel = main.AddHyperlinkRelationship(new Uri("https://example.com/"), true);
+        var external = new Paragraph(new Hyperlink(
+            TextRun("访问示例网站", RunProps(color: "0563C1", underline: true)))
+        {
+            Id = rel.Id,
+            History = true,
+        });
+        body.AppendChild(external);
+
+        // 书签 + 内部链接
+        var bookmarked = new Paragraph();
+        bookmarked.AppendChild(new BookmarkStart { Id = "1", Name = "_S5Bookmark" });
+        bookmarked.AppendChild(TextRun("第一章 概述", RunProps(bold: true, halfPoints: 28)));
+        bookmarked.AppendChild(new BookmarkEnd { Id = "1" });
+        body.AppendChild(bookmarked);
+
+        body.AppendChild(new Paragraph(new Hyperlink(
+            TextRun("返回第一章", RunProps(color: "0563C1", underline: true)))
+        {
+            Anchor = "_S5Bookmark",
+            History = true,
+        }));
+
+        body.AppendChild(Para("正文内容：用于验证页眉、页脚页码域、目录缓存与链接注释在同一页内的布局结果。"));
+
+        var section = PortraitSection();
+        section.AppendChild(new HeaderReference { Type = HeaderFooterValues.Default, Id = main.GetIdOfPart(headerPart) });
+        section.AppendChild(new FooterReference { Type = HeaderFooterValues.Default, Id = main.GetIdOfPart(footerPart) });
+        return Finish(doc, section);
+    }
+
+    // ---------------- S6：长文档（100+ 页） ----------------
+
+    private static MemoryStream BuildS6LongDocument()
+    {
+        var doc = new DocumentPackage();
+        var body = doc.Body;
+        for (int i = 1; i <= 2600; i++)
+        {
+            body.AppendChild(i == 2600
+                ? Para("长文档结束标记：用于确认全文分页、文本抽取与 xref 完整性。", null, () => RunProps(bold: true))
+                : Para($"第 {i} 段：这是用于验证长文档分页稳定性与交叉引用表完整性的中文段落内容，包含数字 {i * 7 % 1000} 与中英文混排 Token{i % 97}。"));
+        }
+        return Finish(doc, PortraitSection());
+    }
+}

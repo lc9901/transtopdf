@@ -35,6 +35,8 @@ docx (ZIP/OOXML)
 | `TableNode` / `TableRow` / `TableCell` | 列宽、合并跨度、边框、底纹、内边距、跨页重复表头、行不拆页 |
 | `StyleResolver` | 按 `basedOn` 链解析默认样式 → 段落样式 → 字符样式 → 直接格式 |
 | `DrawCommand`（抽象） | 写入层唯一输入：`DrawText` / `DrawImage` / `DrawRect` / `DrawLine` / `DrawPath` / `AnnotateLink` |
+| `PdfLinkAnnotation` / `PdfDestination` | 每页链接注释：页面坐标系矩形 + 外部 URI 或内部目标（页索引、X、Y），由写入器输出 `/Annots` |
+| `ImageCrop` | 图像四边裁剪比例（`a:srcRect` 千分比 / VML crop 属性换算），供写入器生成裁剪路径 |
 | `ConversionOptions` | 公开选项：字体目录、DPI、安全上限、图片降级策略、修订处理策略、取消令牌 |
 
 IR 类型全部为 `internal`，不暴露到公开 API。
@@ -54,7 +56,8 @@ IR 类型全部为 `internal`，不暴露到公开 API。
 | 分页约束 | `w:br type="page"`、`pageBreakBefore`、`keepNext`、`keepLines`、`cantSplit` 为硬约束 |
 | 表格 | 先按 `tblGrid` / `tblW` 定列宽，再逐行测量；`tblHeader` 跨页重复；`vMerge` 跨页继承；行高与单元格内边距参与分页 |
 | 页眉页脚 | 按节解析 `headerReference` / `footerReference`，支持 `titlePg` 首页不同与奇偶页不同；页码域 `PAGE` / `NUMPAGES` 在布局时求值 |
-| 图片 | `wp:extent` EMU 转 pt 作为目标矩形（当前已实现，超宽/超高按比例缩放并参与分页）；`a:srcRect` 裁剪与 `wp:anchor` 浮动定位留待 1.4（浮动图片暂降级为行内并记告警）；VML `w:pict` + `v:imagedata` 按 `style` 宽高解析；`mc:AlternateContent` 只取 `mc:Choice` 优先的一份 |
+| 图片 | `wp:extent` EMU 转 pt 作为目标矩形（超宽/超高按比例缩放并参与分页）；`a:srcRect` 裁剪已实现（四边按比例放大完整图像并用 `re W n` 裁剪路径限定目标矩形），VML `cropleft` 等属性同样支持；`wp:anchor` 浮动定位与文字环绕留待二期（当前降级为行内并记告警）；VML `w:pict` + `v:imagedata` 按 `style` 宽高解析；`mc:AlternateContent` 只取 `mc:Choice` 优先的一份 |
+| 超链接与书签 | `w:hyperlink` 的 `r:id` 解析为外部地址（仅 http/https/mailto 通过白名单）、`w:anchor` 解析为内部书签；`w:bookmarkStart` 在布局时记录所在页索引与行顶 PDF y；同一链接按行合并矩形，全部页面排完后生成 `PdfLinkAnnotation`，缺失书签目标记告警并跳过 |
 | 文本框 | `wps:txbxContent` / `v:textbox` 作为独立内容流递归布局，按 `wp:anchor` 定位 |
 | 字形收集 | 每次 `DrawText` 把实际 glyph ID 累加到对应 `(fontFace, style)` 的集合中，供写入器统一子集化 |
 
@@ -62,13 +65,17 @@ IR 类型全部为 `internal`，不暴露到公开 API。
 
 **必做**：段落与字符样式、样式继承、编号列表、表格（合并/边框底纹/跨页表头/行不拆页）、节与页面、页眉页脚与页码、分页控制、超链接与书签、内嵌 JPEG/PNG 图片、域缓存与目录缓存、`mc:AlternateContent` 去重。
 
-**已实现（1.3 图片范围）**：
+**已实现（1.3–1.4 范围）**：
 - JPEG 原字节透传为 `/DCTDecode` Image XObject（1/3/4 通道分别 `/DeviceGray`/`/DeviceRGB`/`/DeviceCMYK`）。
 - PNG 解析 IHDR/PLTE/tRNS/IDAT，还原全部 5 种行过滤器后重建 None 行，按 `/FlateDecode` + `/Predictor 15` 写入；RGBA/Gray+Alpha 及 `tRNS` 透明色拆出 `/SMask` 灰度蒙版；索引色写 `/Indexed` 调色板。仅支持 8-bit 非交错 PNG。
 - 同一 `PdfImageSource` 按字节 SHA256 key 去重，多页复用同一 XObject。
 - BMP/GIF/TIFF/WEBP/EMF/WMF 以及 16-bit/交错 PNG：`PdfImageSource.TryCreate` 返回 null，按 `ConversionOptions.ImageFallback` 走占位框 / 跳过 / 抛 `ConversionException`。
+- 超链接与书签：外部链接写 `/A << /S /URI /URI (...) >>`，协议白名单 http/https/mailto（解析层与写入层双重校验，非法协议只保留文字）；内部链接写 `/Dest [page 0 R /XYZ x y null]`，同名书签以首次出现为准；跨行超链接按行拆成多个矩形；PDF 页面字典增加 `/Annots`。
+- `a:srcRect` 与 VML `cropleft/croptop/cropright/cropbottom` 裁剪：不改源图字节，内容流中放大完整图像并以目标矩形裁剪（`q x y w h re W n ... Q`）。
+- `mc:AlternateContent` 取 `mc:Choice` 优先：run 级（DrawingML vs VML）与段落级均有专项测试，Fallback 不重复渲染文字与图片。
+- 视觉回归：S1–S5 在 `tests/baselines/` 保存 150 DPI 基线 PNG 并逐页像素比对；S6 为 109 页长文档稳定性与全页光栅化用例。
 
-**二期**：`a:srcRect` 图片裁剪、`wp:anchor` 浮动定位与文字环绕、文本框（DrawingML + VML）、基础形状、脚注尾注、分栏、批注与修订策略、OMML 公式、目录重算。
+**二期**：`wp:anchor` 浮动定位与文字环绕、文本框（DrawingML + VML）、基础形状、脚注尾注、分栏、批注与修订策略、OMML 公式、目录重算、表格单元格内容跨页拆分、CFF/OTF 子集化（当前遇 CFF 明确抛错）。
 
 **降级/占位**：OLE、图表、SmartArt、复杂渐变阴影、东亚禁则与标点压缩。
 
@@ -119,3 +126,4 @@ public sealed class ConversionException : Exception { /* 公开、稳定的异�
 - `XmlReaderSettings.DtdProcessing = Prohibit`、`XmlResolver = null`；不自动下载外部关系。
 - ZIP 条目数、单条目解压大小、总解压倍率按 `ConversionOptions` 上限校验；条目路径做穿越检查。
 - 缺失 part、损坏图片、未知 `r:id`、子集化失败：抛公开异常或按明确策略降级，不静默忽略。
+- 外部超链接协议白名单（http/https/mailto）在解析层与 PDF 写入层双重校验；`file:`、`javascript:`、`data:` 等协议一律不写链接注释。
