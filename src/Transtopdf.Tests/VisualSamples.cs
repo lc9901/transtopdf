@@ -21,6 +21,7 @@ internal static class VisualSamples
         "S4" => BuildS4Sections(),
         "S5" => BuildS5HeaderTocLinks(),
         "S6" => BuildS6LongDocument(),
+        "S7" => BuildS7TextBoxes(),
         _ => throw new ArgumentOutOfRangeException(nameof(sampleId), sampleId, "未知样本编号。"),
     };
 
@@ -403,5 +404,71 @@ internal static class VisualSamples
                 : Para($"第 {i} 段：这是用于验证长文档分页稳定性与交叉引用表完整性的中文段落内容，包含数字 {i * 7 % 1000} 与中英文混排 Token{i % 97}。"));
         }
         return Finish(doc, PortraitSection());
+    }
+
+    // ---------------- S7：文本框与浮动对象 ----------------
+
+    private static MemoryStream BuildS7TextBoxes()
+    {
+        const string body = """
+            <w:p><w:r><w:rPr><w:b/><w:sz w:val="32"/></w:rPr><w:t>文本框与浮动对象样本</w:t></w:r></w:p>
+            <w:p><w:r><w:t>正文第一段：下方是一个内联文本框（浅蓝填充、深蓝描边），内部为递归排版的完整段落流。</w:t></w:r></w:p>
+            <w:p><w:r>
+              <w:drawing>
+                <wp:inline distT="0" distB="0" distL="0" distR="0">
+                  <wp:extent cx="3556000" cy="1219200"/>
+                  <wp:docPr id="1" name="S7InlineBox"/>
+                  <a:graphic>
+                    <a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
+                      <wps:wsp>
+                        <wps:cNvSpPr txBox="1"/>
+                        <wps:spPr>
+                          <a:solidFill><a:srgbClr val="E8F1FB"/></a:solidFill>
+                          <a:ln w="12700"><a:solidFill><a:srgbClr val="4472C4"/></a:solidFill></a:ln>
+                        </wps:spPr>
+                        <wps:txbx><w:txbxContent>
+                          <w:p><w:r><w:rPr><w:b/><w:sz w:val="24"/></w:rPr><w:t>内联文本框标题</w:t></w:r></w:p>
+                          <w:p><w:r><w:rPr><w:sz w:val="20"/></w:rPr><w:t>这是文本框内部的递归段落，支持自动换行与样式继承，文本会在 280×96pt 的框内重新排版。</w:t></w:r></w:p>
+                          <w:p><w:r><w:rPr><w:sz w:val="20"/></w:rPr><w:t>第二段：用于验证多段落间距与行高计算。</w:t></w:r></w:p>
+                        </w:txbxContent></wps:txbx>
+                        <wps:bodyPr lIns="91440" tIns="45720" rIns="91440" bIns="45720"/>
+                      </wps:wsp>
+                    </a:graphicData>
+                  </a:graphic>
+                </wp:inline>
+              </w:drawing>
+            </w:r></w:p>
+            <w:p><w:r><w:t>正文第二段：右侧有一个页面绝对定位（360pt, 300pt）的浮动文本框，它不占正文流空间，也不参与文字环绕。</w:t></w:r></w:p>
+            <w:p><w:r>
+              <w:drawing>
+                <wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">
+                  <wp:simplePos x="0" y="0"/>
+                  <wp:positionH relativeFrom="page"><wp:posOffset>4572000</wp:posOffset></wp:positionH>
+                  <wp:positionV relativeFrom="page"><wp:posOffset>3810000</wp:posOffset></wp:positionV>
+                  <wp:extent cx="1905000" cy="939800"/>
+                  <wp:wrapNone/>
+                  <wp:docPr id="2" name="S7FloatingBox"/>
+                  <a:graphic>
+                    <a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
+                      <wps:wsp>
+                        <wps:cNvSpPr txBox="1"/>
+                        <wps:spPr>
+                          <a:solidFill><a:srgbClr val="FFF2CC"/></a:solidFill>
+                          <a:ln w="12700"><a:solidFill><a:srgbClr val="BF9000"/></a:solidFill></a:ln>
+                        </wps:spPr>
+                        <wps:txbx><w:txbxContent>
+                          <w:p><w:r><w:rPr><w:b/><w:sz w:val="22"/></w:rPr><w:t>浮动文本框</w:t></w:r></w:p>
+                          <w:p><w:r><w:rPr><w:sz w:val="18"/></w:rPr><w:t>位于页面 (360, 300)pt</w:t></w:r></w:p>
+                        </w:txbxContent></wps:txbx>
+                        <wps:bodyPr lIns="91440" tIns="45720" rIns="91440" bIns="45720"/>
+                      </wps:wsp>
+                    </a:graphicData>
+                  </a:graphic>
+                </wp:anchor>
+              </w:drawing>
+            </w:r></w:p>
+            <w:p><w:r><w:t>正文末段：浮动对象之后的段落继续按正常页边距排版，用于确认浮动定位不会挤占正文流。</w:t></w:r></w:p>
+            """;
+        return RawDocx.Build(body);
     }
 }

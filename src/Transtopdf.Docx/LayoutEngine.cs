@@ -166,6 +166,10 @@ internal sealed partial class LayoutEngine
         public double ImageHeight;
         public ImageCrop? ImageCrop;
         public bool IsFloatingImage;
+        public AnchorPosition? Anchor;
+        public bool IsFloatingObject;
+        public TextBoxNode? TextBox;
+        public double TextBoxHeight;
         public LinkTarget? Link;
         public string? Bookmark;
     }
@@ -249,7 +253,20 @@ internal sealed partial class LayoutEngine
                     ImageHeight = image.Height,
                     ImageCrop = image.Crop,
                     IsFloatingImage = image.IsFloating,
+                    Anchor = image.Anchor,
+                    IsFloatingObject = image.Anchor is not null,
                     Link = link,
+                });
+                break;
+            case TextBoxNode textBox:
+                pieces.Add(new AtomicPiece
+                {
+                    Run = paragraph.DefaultRun,
+                    Width = textBox.Width,
+                    TextBox = textBox,
+                    TextBoxHeight = textBox.Height,
+                    Anchor = textBox.Anchor,
+                    IsFloatingObject = textBox.Anchor is not null,
                 });
                 break;
             case UnsupportedObjectNode unsupported:
@@ -385,6 +402,13 @@ internal sealed partial class LayoutEngine
             if (piece.IsSpace && current.Items.Count == 0)
                 continue;
 
+            // 浮动对象（wp:anchor 图片/文本框）脱离正文流：不占宽度、不影响换行与行高
+            if (piece.IsFloatingObject)
+            {
+                current.Items.Add((0, piece));
+                continue;
+            }
+
             double pieceWidth = piece.IsTab ? Math.Max(0, NextTabStop(x, paragraph) - x) : piece.Width;
             if (piece.Image is not null)
             {
@@ -425,10 +449,12 @@ internal sealed partial class LayoutEngine
 
             double pieceHeight = piece.ImageHeight > 0
                 ? piece.ImageHeight
-                : piece.Run.FontSize * 1.2 * LineHeightMultiplier(paragraph);
+                : piece.TextBox is not null
+                    ? piece.TextBoxHeight
+                    : piece.Run.FontSize * 1.2 * LineHeightMultiplier(paragraph);
             lineHeight = Math.Max(lineHeight, pieceHeight);
             maxFontSize = Math.Max(maxFontSize, piece.Run.FontSize);
-            current.HasImage |= piece.Image is not null;
+            current.HasImage |= piece.Image is not null || piece.TextBox is not null;
         }
 
         if (current.Items.Count > 0)
@@ -497,7 +523,7 @@ internal sealed partial class LayoutEngine
             {
                 if (!allowPageBreak)
                 {
-                    _warnings.Add("表格单元格内容超出当前页可用空间，已截断。");
+                    _warnings.Add("内容超出当前可用区域（表格单元格或文本框），已截断。");
                     return contentBottom;
                 }
                 NextPage();
@@ -515,7 +541,7 @@ internal sealed partial class LayoutEngine
             if (li == 0 && !string.IsNullOrEmpty(prefix))
                 alignmentOffset = 0;
 
-            DrawLine(line, lineX + alignmentOffset, topY, lineHeight);
+            DrawLine(line, lineX + alignmentOffset, topY, lineHeight, section);
             topY += lineHeight;
 
             if (allowPageBreak && line.PageBreakAfter && li + 1 < lines.Count)
@@ -528,7 +554,7 @@ internal sealed partial class LayoutEngine
         return topY + resolved.SpaceAfter;
     }
 
-    private void DrawLine(LayoutLine line, double startX, double topY, double lineHeight)
+    private void DrawLine(LayoutLine line, double startX, double topY, double lineHeight, SectionModel section)
     {
         PageBuilder page = CurrentPage;
         double baselineTop = line.HasImage
@@ -596,6 +622,12 @@ internal sealed partial class LayoutEngine
                 Flush();
                 continue;
             }
+            if (piece.IsFloatingObject)
+            {
+                Flush();
+                RenderAnchoredPiece(piece, startX, topY, section);
+                continue;
+            }
             TrackLink(piece, x, x + piece.Width);
             FontSource font = GetFont(piece.Run);
 
@@ -603,10 +635,17 @@ internal sealed partial class LayoutEngine
             {
                 Flush();
                 if (piece.IsFloatingImage)
-                    _warnings.Add("浮动图片已降级为行内排版。");
+                    _warnings.Add("浮动图片缺少有效锚点，已降级为行内排版。");
                 page.Commands.Add(new DrawImageCommand(
                     x, page.Height - (topY + piece.ImageHeight),
                     piece.Width, piece.ImageHeight, piece.Image, piece.ImageCrop));
+                continue;
+            }
+
+            if (piece.TextBox is not null)
+            {
+                Flush();
+                RenderTextBox(piece.TextBox, x, topY, section);
                 continue;
             }
 
@@ -648,6 +687,142 @@ internal sealed partial class LayoutEngine
         foreach (var (target, rect) in linkRects)
             page.Links.Add(new PendingLink(rect.Left, rect.Right, topY, topY + lineHeight, target.Uri, target.Anchor));
     }
+
+    // ---------------- 浮动对象与文本框 ----------------
+
+    /// <summary>按锚点绝对定位绘制浮动图片或文本框（当前不实现文字环绕，仅按偏移叠加）。</summary>
+    private void RenderAnchoredPiece(AtomicPiece piece, double lineLeft, double lineTop, SectionModel section)
+    {
+        if (piece.TextBox is not null)
+        {
+            var box = piece.TextBox;
+            var (left, top) = ResolveAnchorPosition(piece.Anchor, section, lineLeft, lineTop, box.Width, box.Height);
+            RenderTextBox(box, left, top, section);
+        }
+        else if (piece.Image is not null)
+        {
+            var (left, top) = ResolveAnchorPosition(piece.Anchor, section, lineLeft, lineTop,
+                piece.Width, piece.ImageHeight);
+            CurrentPage.Commands.Add(new DrawImageCommand(
+                left, CurrentPage.Height - (top + piece.ImageHeight),
+                piece.Width, piece.ImageHeight, piece.Image, piece.ImageCrop));
+        }
+    }
+
+    /// <summary>
+    /// 递归布局文本框内容：先画填充/描边矩形，再把内部块级流（段落、表格、嵌套文本框）
+    /// 按内边距限定在文本框矩形内排版；不发生分页，超出下边界时截断并记告警。
+    /// </summary>
+    private void RenderTextBox(TextBoxNode box, double left, double top, SectionModel section)
+    {
+        PageBuilder page = CurrentPage;
+        if (box.Fill.HasValue || box.Stroke.HasValue)
+        {
+            page.Commands.Add(new DrawRectangleCommand(
+                left, page.Height - (top + box.Height), box.Width, box.Height,
+                box.Fill, box.Stroke, box.StrokeWidth));
+        }
+
+        double innerLeft = left + box.InsetLeft;
+        double innerWidth = Math.Max(10, box.Width - box.InsetLeft - box.InsetRight);
+        double innerBottom = top + box.Height - box.InsetBottom;
+        double y = top + box.InsetTop;
+        foreach (var block in box.Blocks)
+        {
+            if (y >= innerBottom - 0.01) break;
+            switch (block)
+            {
+                case ParagraphNode paragraph:
+                    y = LayoutParagraph(paragraph, innerLeft, innerWidth, y, innerBottom, section, allowPageBreak: false);
+                    break;
+                case TableNode table:
+                    y = LayoutTable(table, innerLeft, innerWidth, y, innerBottom, section, allowPageBreak: false);
+                    break;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 把锚点相对基准（page/margin/column/character/paragraph/line）与偏移换算为
+    /// 距页面左上角的绝对坐标（top 坐标系，与布局引擎内部一致）。
+    /// </summary>
+    private static (double Left, double Top) ResolveAnchorPosition(
+        AnchorPosition? anchor, SectionModel section, double lineLeft, double lineTop, double width, double height)
+    {
+        if (anchor is null) return (lineLeft, lineTop);
+
+        double contentLeft = section.MarginLeft + section.Gutter;
+        double contentWidth = Math.Max(20, section.PageWidth - section.MarginLeft - section.MarginRight);
+        double contentBottom = section.PageHeight - section.MarginBottom;
+
+        double baseX;
+        double areaX;
+        switch ((anchor.HorizontalFrom ?? "column").Trim().ToLowerInvariant())
+        {
+            case "page":
+                baseX = 0;
+                areaX = section.PageWidth;
+                break;
+            case "margin":
+            case "leftmargin":
+            case "rightmargin":
+            case "insidemargin":
+            case "outsidemargin":
+                baseX = section.MarginLeft;
+                areaX = contentWidth;
+                break;
+            case "character":
+            case "char":
+            case "text":
+            case "paragraph":
+            case "line":
+                baseX = lineLeft;
+                areaX = Math.Max(0, contentLeft + contentWidth - lineLeft);
+                break;
+            default: // column
+                baseX = contentLeft;
+                areaX = contentWidth;
+                break;
+        }
+        double left = anchor.HorizontalAlign is not null
+            ? baseX + AlignOffset(anchor.HorizontalAlign, areaX, width)
+            : baseX + anchor.HorizontalOffset;
+
+        double baseY;
+        double areaY;
+        switch ((anchor.VerticalFrom ?? "paragraph").Trim().ToLowerInvariant())
+        {
+            case "page":
+                baseY = 0;
+                areaY = section.PageHeight;
+                break;
+            case "margin":
+            case "topmargin":
+            case "bottommargin":
+            case "insidemargin":
+            case "outsidemargin":
+                baseY = section.MarginTop;
+                areaY = Math.Max(0, contentBottom - section.MarginTop);
+                break;
+            default: // paragraph / line / 未知基准：相对当前行顶部，可用高度到正文下边界
+                baseY = lineTop;
+                areaY = Math.Max(0, contentBottom - lineTop);
+                break;
+        }
+        double top = anchor.VerticalAlign is not null
+            ? baseY + AlignOffset(anchor.VerticalAlign, areaY, height)
+            : baseY + anchor.VerticalOffset;
+
+        return (left, top);
+    }
+
+    /// <summary>按对齐方式返回区域内的偏移：left/top 为 0，center 居中，right/bottom 靠末端。</summary>
+    private static double AlignOffset(string? align, double area, double size) => (align ?? "").Trim().ToLowerInvariant() switch
+    {
+        "center" => (area - size) / 2,
+        "right" or "bottom" => area - size,
+        _ => 0,
+    };
 
     // ---------------- 页眉页脚 ----------------
 

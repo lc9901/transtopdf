@@ -57,9 +57,36 @@ internal sealed record BreakNode(RunProperties Properties, bool PageBreak) : Inl
 
 internal sealed record FieldNode(string Instruction, List<InlineNode> CachedResult) : InlineNode;
 
+/// <summary>
+/// 浮动对象锚点定位（wp:anchor 的 positionH/positionV 或 VML 的 margin-left/top 与相对基准）。
+/// From 为基准名（page/margin/column/character/paragraph/line），Offset 为相对基准的偏移（pt）；
+/// Align 非空时（left/center/right/top/bottom/inside/outside）按对齐规则忽略 Offset。
+/// </summary>
+internal sealed record AnchorPosition(
+    string? HorizontalFrom, double HorizontalOffset, string? HorizontalAlign,
+    string? VerticalFrom, double VerticalOffset, string? VerticalAlign);
+
+/// <summary>
+/// 文本框（DrawingML wps:txbx / VML v:textbox）：尺寸、内边距与填充描边已换算为 pt，
+/// Blocks 为可递归布局的完整块级内容流。Anchor 非空表示浮动定位（脱离正文流）。
+/// </summary>
+internal sealed record TextBoxNode(
+    double Width,
+    double Height,
+    double InsetLeft,
+    double InsetTop,
+    double InsetRight,
+    double InsetBottom,
+    PdfColor? Fill,
+    PdfColor? Stroke,
+    double StrokeWidth,
+    AnchorPosition? Anchor,
+    List<BlockNode> Blocks) : InlineNode;
+
 /// <summary>可直接嵌入 PDF 的内联插图；Width/Height 已换算为 PDF point，Crop 为可选的源图裁剪区域。</summary>
 internal sealed record ImageNode(
-    PdfImageSource Image, double Width, double Height, bool IsFloating, ImageCrop? Crop = null) : InlineNode;
+    PdfImageSource Image, double Width, double Height, bool IsFloating, ImageCrop? Crop = null,
+    AnchorPosition? Anchor = null) : InlineNode;
 
 /// <summary>
 /// 超链接节点：Uri 为通过协议白名单校验的外部地址，Anchor 为文档内书签名称，二者至少一个非空。

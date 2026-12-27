@@ -242,6 +242,22 @@ internal static partial class DocxParser
             bool isFloating = container.Name == WP + "anchor";
             double w = EmuToPt(Attr(container.Element(WP + "extent"), "cx"));
             double h = EmuToPt(Attr(container.Element(WP + "extent"), "cy"));
+            AnchorPosition? anchor = isFloating ? ParseAnchor(container) : null;
+
+            // DrawingML 文本框：wps:wsp > wps:txbx > w:txbxContent，内容走完整块级解析递归
+            var txbxContent = container.Descendants(WPS + "txbx").Select(t => t.Element(W + "txbxContent"))
+                .FirstOrDefault(c => c is not null);
+            if (txbxContent is not null)
+            {
+                if (w <= 0) w = 144;
+                if (h <= 0) h = 72;
+                var (fill, stroke, strokeWidth) = ParseDrawingShapeStyle(container);
+                var (l, t, r, b) = ParseTextBoxInsets(container);
+                var blocks = ParseBlocks(txbxContent, ctx);
+                result.Add(new TextBoxNode(w, h, l, t, r, b, fill, stroke, strokeWidth,
+                    isFloating ? anchor : null, blocks));
+                continue;
+            }
 
             var blip = container.Descendants(A + "blip").FirstOrDefault();
             string? rId = blip is null ? null : Attr(blip, R + "embed") ?? Attr(blip, R + "link");
@@ -261,11 +277,78 @@ internal static partial class DocxParser
             ImageCrop? crop = null;
             var srcRect = container.Descendants(A + "srcRect").FirstOrDefault();
             if (srcRect is not null) crop = ParseSrcRect(srcRect);
-            result.Add(new ImageNode(image, w, h, isFloating, crop));
+            result.Add(new ImageNode(image, w, h, isFloating, crop, isFloating ? anchor : null));
         }
         if (result.Count == 0)
             result.Add(new UnsupportedObjectNode("drawing"));
         return result;
+    }
+
+    /// <summary>解析 wp:anchor 的 positionH/positionV；偏移为 EMU 转 pt，对齐优先于偏移。</summary>
+    private static AnchorPosition? ParseAnchor(XElement anchor)
+    {
+        var h = anchor.Element(WP + "positionH");
+        var v = anchor.Element(WP + "positionV");
+        if (h is null && v is null) return null;
+
+        static double OffsetOf(XElement? axis)
+        {
+            string? raw = axis?.Element(WP + "posOffset")?.Value;
+            return double.TryParse(raw, NumberStyles.Float, Inv, out double emu) ? emu / 12700.0 : 0;
+        }
+
+        static string? AlignOf(XElement? axis)
+        {
+            string? raw = axis?.Element(WP + "align")?.Value;
+            return string.IsNullOrWhiteSpace(raw) ? null : raw.Trim();
+        }
+
+        return new AnchorPosition(
+            Attr(h, "relativeFrom"),
+            OffsetOf(h),
+            AlignOf(h),
+            Attr(v, "relativeFrom"),
+            OffsetOf(v),
+            AlignOf(v));
+    }
+
+    /// <summary>DrawingML 文本框填充/描边：读取 wps:spPr 的 a:solidFill / a:ln，无显式声明时为无填充无描边。</summary>
+    private static (PdfColor? Fill, PdfColor? Stroke, double StrokeWidth) ParseDrawingShapeStyle(XElement container)
+    {
+        var spPr = container.Descendants(WPS + "spPr").FirstOrDefault();
+        if (spPr is null) return (null, null, 0);
+
+        PdfColor? fill = spPr.Element(A + "noFill") is not null ? null : ParseSolidFill(spPr);
+        PdfColor? stroke = null;
+        double strokeWidth = 0;
+        var ln = spPr.Element(A + "ln");
+        if (ln is not null)
+        {
+            if (double.TryParse(Attr(ln, "w"), NumberStyles.Float, Inv, out double wEmu))
+                strokeWidth = wEmu / 12700.0;
+            if (ln.Element(A + "noFill") is null)
+                stroke = ParseSolidFill(ln);
+        }
+        return (fill, stroke, strokeWidth);
+    }
+
+    private static PdfColor? ParseSolidFill(XElement parent)
+    {
+        var color = parent.Element(A + "solidFill")?.Element(A + "srgbClr");
+        return ParseHexColor(Attr(color, "val"));
+    }
+
+    /// <summary>文本框内边距（EMU）：缺省采用 Word 默认值 左右 7.2pt、上下 3.6pt。</summary>
+    private static (double Left, double Top, double Right, double Bottom) ParseTextBoxInsets(XElement container)
+    {
+        const double defaultLr = 7.2;
+        const double defaultTb = 3.6;
+        var bodyPr = container.Descendants(WPS + "bodyPr").FirstOrDefault();
+        double Resolve(string attr, double fallback)
+            => bodyPr is null ? fallback
+                : double.TryParse(Attr(bodyPr, attr), NumberStyles.Float, Inv, out double emu) ? emu / 12700.0 : fallback;
+        return (Resolve("lIns", defaultLr), Resolve("tIns", defaultTb),
+            Resolve("rIns", defaultLr), Resolve("bIns", defaultTb));
     }
 
     /// <summary>a:srcRect 的 l/t/r/b 为非负整型千分比（100000 = 100%），换算为 0..1 比例。</summary>
@@ -306,7 +389,17 @@ internal static partial class DocxParser
 
     private static List<InlineNode> ParseVmlPict(XElement pict, ParseContext ctx)
     {
-        var shape = pict.Descendants(V + "shape").FirstOrDefault();
+        // VML 文本框：v:shape/v:rect 等 > v:textbox > w:txbxContent，内部同样是完整块级内容流
+        var textbox = pict.Descendants(V + "textbox").FirstOrDefault();
+        var txbxContent = textbox?.Element(W + "txbxContent");
+        if (textbox is not null && txbxContent is not null)
+        {
+            var boxShape = textbox.Ancestors().FirstOrDefault(e => e.Name.Namespace == V);
+            return new List<InlineNode> { ParseVmlTextBox(boxShape, textbox, txbxContent, ctx) };
+        }
+
+        var shape = pict.Descendants().FirstOrDefault(e => e.Name.Namespace == V && e.Element(V + "imagedata") is not null)
+            ?? pict.Descendants(V + "shape").FirstOrDefault();
         var imagedata = shape?.Element(V + "imagedata") ?? pict.Descendants(V + "imagedata").FirstOrDefault();
         string? rId = imagedata is null ? null : Attr(imagedata, R + "id");
         PdfImageSource? image = ctx.ResolveImage is null ? null : ctx.ResolveImage(rId ?? "");
@@ -316,8 +409,8 @@ internal static partial class DocxParser
         string? style = Attr(shape, "style");
         double w = ParseVmlStyleLength(style, "width");
         double h = ParseVmlStyleLength(style, "height");
-        if (w <= 0 && double.TryParse(Attr(shape, "w"), NumberStyles.Float, Inv, out double sw)) w = ParseVmlUnit(Attr(shape, "w") ?? "", sw);
-        if (h <= 0 && double.TryParse(Attr(shape, "h"), NumberStyles.Float, Inv, out double sh)) h = ParseVmlUnit(Attr(shape, "h") ?? "", sh);
+        if (w <= 0) w = ParseVmlLength(Attr(shape, "w"));
+        if (h <= 0) h = ParseVmlLength(Attr(shape, "h"));
         if (w <= 0 || h <= 0)
         {
             double ratio = (double)image.PixelWidth / Math.Max(1, image.PixelHeight);
@@ -328,22 +421,130 @@ internal static partial class DocxParser
         return new List<InlineNode> { new ImageNode(image, w, h, false, vmlCrop) };
     }
 
+    private static TextBoxNode ParseVmlTextBox(XElement? shape, XElement textbox, XElement content, ParseContext ctx)
+    {
+        string? style = Attr(shape, "style");
+        double w = ParseVmlStyleLength(style, "width");
+        double h = ParseVmlStyleLength(style, "height");
+        if (w <= 0) w = ParseVmlLength(Attr(shape, "w"));
+        if (h <= 0) h = ParseVmlLength(Attr(shape, "h"));
+        if (w <= 0) w = 144;
+        if (h <= 0) h = 72;
+
+        AnchorPosition? anchor = null;
+        if (string.Equals(ParseVmlStyleValue(style, "position"), "absolute", StringComparison.OrdinalIgnoreCase))
+        {
+            double offsetX = ParseVmlStyleLength(style, "margin-left");
+            if (ParseVmlStyleValue(style, "margin-left") is null) offsetX = ParseVmlStyleLength(style, "left");
+            double offsetY = ParseVmlStyleLength(style, "margin-top");
+            if (ParseVmlStyleValue(style, "margin-top") is null) offsetY = ParseVmlStyleLength(style, "top");
+            anchor = new AnchorPosition(
+                MapVmlHorizontalRelative(ParseVmlStyleValue(style, "mso-position-horizontal-relative")),
+                offsetX,
+                null,
+                MapVmlVerticalRelative(ParseVmlStyleValue(style, "mso-position-vertical-relative")),
+                offsetY,
+                null);
+        }
+
+        PdfColor? fill = null;
+        if (!string.Equals(Attr(shape, "filled"), "f", StringComparison.OrdinalIgnoreCase))
+            fill = ParseVmlColor(Attr(shape, "fillcolor"));
+        PdfColor? stroke = null;
+        double strokeWidth = 0;
+        if (!string.Equals(Attr(shape, "stroked"), "f", StringComparison.OrdinalIgnoreCase))
+        {
+            stroke = ParseVmlColor(Attr(shape, "strokecolor"));
+            if (stroke is not null)
+            {
+                strokeWidth = ParseVmlLength(Attr(shape, "strokeweight"));
+                if (strokeWidth <= 0) strokeWidth = 0.75;
+            }
+        }
+
+        var (l, t, r, b) = ParseVmlTextBoxInsets(Attr(textbox, "inset"));
+        return new TextBoxNode(w, h, l, t, r, b, fill, stroke, strokeWidth, anchor, ParseBlocks(content, ctx));
+    }
+
+    /// <summary>VML 相对基准名映射到与 DrawingML 一致的内部名称。</summary>
+    private static string MapVmlHorizontalRelative(string? raw) => raw?.Trim().ToLowerInvariant() switch
+    {
+        "page" => "page",
+        "margin" or "leftmargin" or "rightmargin" or "insidemargin" or "outsidemargin" => "margin",
+        "char" or "character" or "text" => "character",
+        _ => "column",
+    };
+
+    private static string MapVmlVerticalRelative(string? raw) => raw?.Trim().ToLowerInvariant() switch
+    {
+        "page" => "page",
+        "margin" or "topmargin" or "bottommargin" or "insidemargin" or "outsidemargin" => "margin",
+        "line" or "text" => "line",
+        _ => "paragraph",
+    };
+
+    private static PdfColor? ParseVmlColor(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        string s = raw.Trim();
+        if (s.StartsWith('#')) s = s[1..];
+        if (s.Length == 6 && s.All(Uri.IsHexDigit)) return ParseHexColor(s);
+        return s.ToLowerInvariant() switch
+        {
+            "white" => PdfColor.White,
+            "black" => PdfColor.Black,
+            "red" => new PdfColor(255, 0, 0),
+            "blue" => new PdfColor(0, 0, 255),
+            "green" => new PdfColor(0, 128, 0),
+            "yellow" => new PdfColor(255, 255, 0),
+            "gray" or "grey" => new PdfColor(128, 128, 128),
+            "silver" => new PdfColor(192, 192, 192),
+            _ => null,
+        };
+    }
+
+    /// <summary>VML textbox 的 inset 为「左,上,右,下」，缺省采用 Word 默认 7.2pt / 3.6pt。</summary>
+    private static (double Left, double Top, double Right, double Bottom) ParseVmlTextBoxInsets(string? inset)
+    {
+        if (string.IsNullOrWhiteSpace(inset)) return (7.2, 3.6, 7.2, 3.6);
+        string[] parts = inset.Split(',', StringSplitOptions.TrimEntries);
+        double At(int index, double fallback)
+            => index < parts.Length && parts[index].Length > 0 ? ParseVmlLength(parts[index]) : fallback;
+        return (At(0, 7.2), At(1, 3.6), At(2, 7.2), At(3, 3.6));
+    }
+
+    /// <summary>解析带单位的长度（如 72pt、1.5in、0.5cm），无单位按 pt 处理。</summary>
+    private static double ParseVmlLength(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return 0;
+        string s = raw.Trim();
+        int i = 0;
+        while (i < s.Length && (char.IsDigit(s[i]) || s[i] is '.' or '-' or '+')) i++;
+        if (i == 0) return 0;
+        if (!double.TryParse(s[..i], NumberStyles.Float, Inv, out double value)) return 0;
+        return ParseVmlUnit(s[i..].Trim(), value);
+    }
+
     private static double EmuToPt(string? emu)
         => double.TryParse(emu, NumberStyles.Float, Inv, out double v) ? v / 12700.0 : 0;
 
     private static double ParseVmlStyleLength(string? style, string key)
     {
-        if (string.IsNullOrWhiteSpace(style)) return 0;
+        string? value = ParseVmlStyleValue(style, key);
+        return value is null ? 0 : ParseVmlLength(value);
+    }
+
+    private static string? ParseVmlStyleValue(string? style, string key)
+    {
+        if (string.IsNullOrWhiteSpace(style)) return null;
         foreach (string part in style.Split(';', StringSplitOptions.RemoveEmptyEntries))
         {
             int colon = part.IndexOf(':');
             if (colon < 0) continue;
             if (!string.Equals(part[..colon].Trim(), key, StringComparison.OrdinalIgnoreCase)) continue;
-            string value = part[(colon + 1)..].Trim();
-            if (!double.TryParse(value, NumberStyles.Float, Inv, out double number)) continue;
-            return ParseVmlUnit(value, number);
+            return part[(colon + 1)..].Trim();
         }
-        return 0;
+        return null;
     }
 
     private static double ParseVmlUnit(string raw, double value)

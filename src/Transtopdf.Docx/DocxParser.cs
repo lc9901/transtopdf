@@ -19,6 +19,7 @@ internal static partial class DocxParser
     internal static readonly XNamespace WP = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
     internal static readonly XNamespace A = "http://schemas.openxmlformats.org/drawingml/2006/main";
     internal static readonly XNamespace PIC = "http://schemas.openxmlformats.org/drawingml/2006/picture";
+    internal static readonly XNamespace WPS = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
     internal static readonly XNamespace V = "urn:schemas-microsoft-com:vml";
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 

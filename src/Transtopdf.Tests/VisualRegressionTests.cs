@@ -33,6 +33,7 @@ public sealed class VisualRegressionTests
     [InlineData("S3", 1)]
     [InlineData("S4", 2)]
     [InlineData("S5", 1)]
+    [InlineData("S7", 1)]
     public void Samples_MatchVisualBaselines(string sampleId, int expectedPages)
     {
         using var docx = VisualSamples.Build(sampleId);
