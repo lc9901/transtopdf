@@ -1,0 +1,446 @@
+using System.Globalization;
+using System.IO.Compression;
+using System.Xml;
+using System.Xml.Linq;
+using DocumentFormat.OpenXml.Packaging;
+using Transtopdf.Core;
+
+namespace Transtopdf.Docx;
+
+/// <summary>
+/// OOXML 包解析入口：先做 ZIP 安全校验，再借助 OpenXmlPart 关系读取各 part，
+/// 产出与几何无关的文档 IR。
+/// </summary>
+internal static partial class DocxParser
+{
+    internal static readonly XNamespace W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    internal static readonly XNamespace R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    internal static readonly XNamespace MC = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+    internal static readonly XNamespace WP = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
+    internal static readonly XNamespace A = "http://schemas.openxmlformats.org/drawingml/2006/main";
+    private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+
+    public static DocumentModel Parse(Stream docx, ConversionOptions options)
+    {
+        if (docx is null) throw new ArgumentNullException(nameof(docx));
+        if (options is null) throw new ArgumentNullException(nameof(options));
+
+        byte[] packageBytes = ReadBounded(docx, options);
+        ValidateZip(packageBytes, options);
+
+        using var ms = new MemoryStream(packageBytes, writable: false);
+        using var package = WordprocessingDocument.Open(ms, false);
+        var mainPart = package.MainDocumentPart
+            ?? throw new ConversionException("DOCX 缺少主文档部件 word/document.xml。");
+
+        var styles = ParseStyles(LoadPart(mainPart.StyleDefinitionsPart
+            ?? mainPart.GetPartsOfType<StyleDefinitionsPart>().FirstOrDefault()));
+        var numbering = ParseNumbering(LoadPart(mainPart.NumberingDefinitionsPart
+            ?? mainPart.GetPartsOfType<NumberingDefinitionsPart>().FirstOrDefault()));
+        var settings = LoadPart(mainPart.DocumentSettingsPart
+            ?? mainPart.GetPartsOfType<DocumentSettingsPart>().FirstOrDefault());
+        bool evenAndOdd = settings?.Element(W + "evenAndOddHeaders") is not null;
+        double defaultTabStop = TwipsToPt(Attr(settings?.Element(W + "defaultTabStop"), "val") ?? "720");
+
+        var headerFooters = new Dictionary<string, HeaderFooterModel>(StringComparer.Ordinal);
+        foreach (var part in mainPart.HeaderParts)
+            headerFooters[mainPart.GetIdOfPart(part)] = new HeaderFooterModel
+            {
+                Blocks = ParseBlocks(LoadPart(part)?.Root ?? throw new ConversionException("页眉部件为空。"))
+            };
+        foreach (var part in mainPart.FooterParts)
+            headerFooters[mainPart.GetIdOfPart(part)] = new HeaderFooterModel
+            {
+                Blocks = ParseBlocks(LoadPart(part)?.Root ?? throw new ConversionException("页脚部件为空。"))
+            };
+
+        var documentRoot = LoadPart(mainPart)?.Root
+            ?? throw new ConversionException("主文档部件为空。");
+        var body = documentRoot.Element(W + "body")
+            ?? throw new ConversionException("DOCX 缺少 w:body 元素。");
+
+        var sections = ParseBodySections(body, defaultTabStop);
+        return new DocumentModel
+        {
+            Sections = sections,
+            Styles = styles,
+            Numbering = numbering,
+            HeaderFooters = headerFooters,
+            EvenAndOddHeaders = evenAndOdd,
+            DefaultTabStop = defaultTabStop,
+        };
+    }
+
+    private static byte[] ReadBounded(Stream input, ConversionOptions options)
+    {
+        long maxTotal = Math.Max(1024, options.MaxTotalUncompressedBytes);
+        using var ms = new MemoryStream();
+        byte[] buffer = new byte[81920];
+        long total = 0;
+        int read;
+        while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            total += read;
+            if (total > maxTotal)
+                throw new ConversionException("DOCX 文件超过允许的最大体积上限。");
+            ms.Write(buffer, 0, read);
+        }
+        return ms.ToArray();
+    }
+
+    private static void ValidateZip(byte[] data, ConversionOptions options)
+    {
+        try
+        {
+            using var archive = new ZipArchive(new MemoryStream(data, writable: false), ZipArchiveMode.Read);
+            if (archive.Entries.Count > options.MaxZipEntries)
+                throw new ConversionException("DOCX ZIP 条目数超过安全上限。");
+
+            long totalUncompressed = 0;
+            foreach (var entry in archive.Entries)
+            {
+                string name = entry.FullName.Replace('\\', '/');
+                if (name.StartsWith("/", StringComparison.Ordinal) ||
+                    name.Contains("..", StringComparison.Ordinal) ||
+                    name.Contains(":"))
+                    throw new ConversionException("DOCX ZIP 包含非法条目路径。");
+                if (entry.Length > options.MaxUncompressedEntryBytes)
+                    throw new ConversionException("DOCX ZIP 单条目解压大小超过安全上限。");
+                totalUncompressed += entry.Length;
+                if (totalUncompressed > options.MaxTotalUncompressedBytes)
+                    throw new ConversionException("DOCX ZIP 总解压大小超过安全上限。");
+            }
+        }
+        catch (InvalidDataException ex)
+        {
+            throw new ConversionException("DOCX 不是有效的 ZIP/OOXML 包。", ex);
+        }
+    }
+
+    private static XDocument? LoadPart(OpenXmlPart? part)
+    {
+        if (part is null) return null;
+        using var stream = part.GetStream(FileMode.Open, FileAccess.Read);
+        var settings = new XmlReaderSettings
+        {
+            DtdProcessing = DtdProcessing.Prohibit,
+            XmlResolver = null,
+            MaxCharactersInDocument = 50_000_000,
+        };
+        using var reader = XmlReader.Create(stream, settings);
+        return XDocument.Load(reader);
+    }
+
+    private static List<SectionModel> ParseBodySections(XElement body, double defaultTabStop)
+    {
+        var sections = new List<SectionModel>();
+        var current = new SectionModel();
+
+        foreach (var child in body.Elements())
+        {
+            if (child.Name == W + "p")
+            {
+                current.Blocks.Add(ParseParagraph(child, defaultTabStop));
+                var sectPr = child.Element(W + "pPr")?.Element(W + "sectPr");
+                if (sectPr is not null)
+                {
+                    ApplySection(current, sectPr);
+                    sections.Add(current);
+                    current = new SectionModel();
+                }
+            }
+            else if (child.Name == W + "tbl")
+            {
+                current.Blocks.Add(ParseTable(child, defaultTabStop));
+            }
+            else if (child.Name == W + "sdt")
+            {
+                var content = child.Element(W + "sdtContent");
+                if (content is not null)
+                {
+                    foreach (var block in ParseBlocks(content, defaultTabStop))
+                        current.Blocks.Add(block);
+                }
+            }
+            else if (child.Name == W + "sectPr")
+            {
+                ApplySection(current, child);
+                sections.Add(current);
+                current = new SectionModel();
+            }
+        }
+
+        if (current.Blocks.Count > 0)
+            sections.Add(current);
+        if (sections.Count == 0)
+            sections.Add(new SectionModel());
+        return sections;
+    }
+
+    private static void ApplySection(SectionModel section, XElement sectPr)
+    {
+        var pgSz = sectPr.Element(W + "pgSz");
+        if (pgSz is not null)
+        {
+            double w = TwipsToPt(Attr(pgSz, "w") ?? "11906");
+            double h = TwipsToPt(Attr(pgSz, "h") ?? "16838");
+            if (string.Equals(Attr(pgSz, "orient"), "landscape", StringComparison.OrdinalIgnoreCase))
+            {
+                section.PageWidth = Math.Max(w, h);
+                section.PageHeight = Math.Min(w, h);
+            }
+            else
+            {
+                section.PageWidth = w;
+                section.PageHeight = h;
+            }
+        }
+
+        var pgMar = sectPr.Element(W + "pgMar");
+        if (pgMar is not null)
+        {
+            section.MarginTop = TwipsToPt(Attr(pgMar, "top") ?? "1440");
+            section.MarginBottom = TwipsToPt(Attr(pgMar, "bottom") ?? "1440");
+            section.MarginLeft = TwipsToPt(Attr(pgMar, "left") ?? "1440");
+            section.MarginRight = TwipsToPt(Attr(pgMar, "right") ?? "1440");
+            section.Gutter = TwipsToPt(Attr(pgMar, "gutter") ?? "0");
+        }
+
+        section.DifferentFirstPage = sectPr.Element(W + "titlePg") is not null;
+        var pgNum = sectPr.Element(W + "pgNumType");
+        if (pgNum is not null && int.TryParse(Attr(pgNum, "start"), NumberStyles.Integer, Inv, out int start))
+            section.PageNumberStart = start;
+
+        foreach (var reference in sectPr.Elements(W + "headerReference"))
+        {
+            string id = Attr(reference, R + "id") ?? "";
+            if (id.Length == 0) continue;
+            switch (Attr(reference, "type") ?? "default")
+            {
+                case "first": section.HeaderFirstId = id; break;
+                case "even": section.HeaderEvenId = id; break;
+                default: section.HeaderDefaultId = id; break;
+            }
+        }
+        foreach (var reference in sectPr.Elements(W + "footerReference"))
+        {
+            string id = Attr(reference, R + "id") ?? "";
+            if (id.Length == 0) continue;
+            switch (Attr(reference, "type") ?? "default")
+            {
+                case "first": section.FooterFirstId = id; break;
+                case "even": section.FooterEvenId = id; break;
+                default: section.FooterDefaultId = id; break;
+            }
+        }
+    }
+
+    private static StyleSheet ParseStyles(XDocument? doc)
+    {
+        var sheet = new StyleSheet();
+        var root = doc?.Root;
+        if (root is null) return sheet;
+
+        var defaults = root.Element(W + "docDefaults");
+        var pPrDefault = defaults?.Element(W + "pPrDefault")?.Element(W + "pPr");
+        var rPrDefault = defaults?.Element(W + "rPrDefault")?.Element(W + "rPr");
+        if (pPrDefault is not null) ApplyParagraphXml(sheet.DefaultParagraph, pPrDefault);
+        if (rPrDefault is not null) ApplyRunXml(sheet.DefaultRun, rPrDefault);
+
+        foreach (var style in root.Elements(W + "style"))
+        {
+            string type = Attr(style, "type") ?? "";
+            string id = Attr(style, "styleId") ?? "";
+            if (id.Length == 0) continue;
+            bool isDefault = Attr(style, "default") == "1" || Attr(style, "default") == "true";
+
+            if (type == "paragraph")
+            {
+                var def = new ParagraphStyleDef
+                {
+                    BasedOn = Attr(style.Element(W + "basedOn"), "val"),
+                };
+                var pPr = style.Element(W + "pPr");
+                if (pPr is not null) ApplyParagraphXml(def.Paragraph, pPr);
+                var rPr = style.Element(W + "rPr");
+                if (rPr is not null) ApplyRunXml(def.Run, rPr);
+                sheet.ParagraphStyles[id] = def;
+                if (isDefault) sheet.DefaultParagraphStyleId = id;
+            }
+            else if (type == "character")
+            {
+                var def = new CharacterStyleDef
+                {
+                    BasedOn = Attr(style.Element(W + "basedOn"), "val"),
+                };
+                var rPr = style.Element(W + "rPr");
+                if (rPr is not null) ApplyRunXml(def.Run, rPr);
+                sheet.CharacterStyles[id] = def;
+                if (isDefault) sheet.DefaultCharacterStyleId = id;
+            }
+        }
+        return sheet;
+    }
+
+    private static NumberingModel ParseNumbering(XDocument? doc)
+    {
+        var model = new NumberingModel();
+        var root = doc?.Root;
+        if (root is null) return model;
+
+        foreach (var abstractNum in root.Elements(W + "abstractNum"))
+        {
+            if (!int.TryParse(Attr(abstractNum, "abstractNumId"), NumberStyles.Integer, Inv, out int abstractId))
+                continue;
+            var levels = new Dictionary<int, NumberingLevelDef>();
+            foreach (var lvl in abstractNum.Elements(W + "lvl"))
+            {
+                if (!int.TryParse(Attr(lvl, "ilvl"), NumberStyles.Integer, Inv, out int ilvl)) continue;
+                var ind = lvl.Element(W + "pPr")?.Element(W + "ind");
+                string? font = lvl.Element(W + "rPr")?.Element(W + "rFonts") is { } fonts
+                    ? Attr(fonts, "eastAsia") ?? Attr(fonts, "ascii")
+                    : null;
+                levels[ilvl] = new NumberingLevelDef
+                {
+                    LevelIndex = ilvl,
+                    NumberFormat = Attr(lvl.Element(W + "numFmt"), "val") ?? "decimal",
+                    LevelText = Attr(lvl.Element(W + "lvlText"), "val") ?? "%1.",
+                    LeftIndent = TwipsToPt(Attr(ind, "left") ?? "0"),
+                    Hanging = TwipsToPt(Attr(ind, "hanging") ?? "0"),
+                    FontFamily = font,
+                };
+            }
+            model.AbstractNums[abstractId] = levels;
+        }
+
+        foreach (var num in root.Elements(W + "num"))
+        {
+            if (!int.TryParse(Attr(num, "numId"), NumberStyles.Integer, Inv, out int numId)) continue;
+            if (!int.TryParse(Attr(num.Element(W + "abstractNumId"), "val"), NumberStyles.Integer, Inv, out int abstractId))
+                continue;
+            model.NumToAbstract[numId] = abstractId;
+        }
+        return model;
+    }
+
+    /// <summary>OOXML 属性通常带 w: 命名空间；同时兼容无命名空间调用与显式命名空间调用。</summary>
+    internal static string? Attr(XElement? element, XName name)
+    {
+        if (element is null) return null;
+        return element.Attribute(name)?.Value
+            ?? (name.Namespace == XNamespace.None
+                ? element.Attribute(W + name.LocalName)?.Value
+                : null);
+    }
+
+    internal static double TwipsToPt(string? twips)
+        => double.TryParse(twips, NumberStyles.Float, Inv, out double v) ? v / 20.0 : 0;
+
+    internal static double HalfPointsToPt(string? halfPoints)
+        => double.TryParse(halfPoints, NumberStyles.Float, Inv, out double v) ? v / 2.0 : 0;
+
+    internal static PdfColor? ParseHexColor(string? hex)
+    {
+        if (string.IsNullOrWhiteSpace(hex) || hex.Length != 6) return null;
+        if (!byte.TryParse(hex.AsSpan(0, 2), NumberStyles.HexNumber, Inv, out byte r)) return null;
+        if (!byte.TryParse(hex.AsSpan(2, 2), NumberStyles.HexNumber, Inv, out byte g)) return null;
+        if (!byte.TryParse(hex.AsSpan(4, 2), NumberStyles.HexNumber, Inv, out byte b)) return null;
+        return new PdfColor(r, g, b);
+    }
+
+    internal static void ApplyParagraphXml(ParagraphProperties target, XElement pPr)
+    {
+        target.StyleId = Attr(pPr.Element(W + "pStyle"), "val") ?? target.StyleId;
+        var jc = Attr(pPr.Element(W + "jc"), "val");
+        if (jc is not null) target.AlignmentSet = true;
+        target.Alignment = jc switch
+        {
+            "center" => ParagraphAlignment.Center,
+            "right" or "end" => ParagraphAlignment.Right,
+            "both" or "distribute" => ParagraphAlignment.Justify,
+            _ => target.Alignment,
+        };
+
+        if (pPr.Element(W + "ind") is { } ind)
+        {
+            string? left = Attr(ind, "left") ?? Attr(ind, "start");
+            string? right = Attr(ind, "right") ?? Attr(ind, "end");
+            if (left is not null) target.LeftIndent = TwipsToPt(left);
+            if (right is not null) target.RightIndent = TwipsToPt(right);
+            if (Attr(ind, "firstLine") is { } fl) target.FirstLineIndent = TwipsToPt(fl);
+            else if (Attr(ind, "hanging") is { } hang) target.FirstLineIndent = -TwipsToPt(hang);
+        }
+
+        if (pPr.Element(W + "spacing") is { } spacing)
+        {
+            if (Attr(spacing, "before") is { } before) target.SpaceBefore = TwipsToPt(before);
+            if (Attr(spacing, "after") is { } after) target.SpaceAfter = TwipsToPt(after);
+            string? line = Attr(spacing, "line");
+            string? lineRule = Attr(spacing, "lineRule");
+            if (line is not null && double.TryParse(line, NumberStyles.Float, Inv, out double lineVal))
+            {
+                if (lineRule == "exact" || lineRule == "atLeast")
+                {
+                    target.LineSpacing = lineVal / 20.0;
+                    target.LineSpacingExact = lineRule == "exact";
+                }
+                else
+                {
+                    target.LineSpacing = lineVal / 240.0;
+                    target.LineSpacingExact = false;
+                }
+            }
+        }
+
+        if (pPr.Element(W + "keepNext") is not null) target.KeepNext = true;
+        if (pPr.Element(W + "keepLines") is not null) target.KeepLines = true;
+        if (pPr.Element(W + "pageBreakBefore") is not null) target.PageBreakBefore = true;
+
+        if (pPr.Element(W + "numPr") is { } numPr)
+        {
+            if (int.TryParse(Attr(numPr.Element(W + "numId"), "val"), NumberStyles.Integer, Inv, out int numId)
+                && numId > 0)
+            {
+                int level = int.TryParse(Attr(numPr.Element(W + "ilvl"), "val"), NumberStyles.Integer, Inv, out int ilvl)
+                    ? ilvl : 0;
+                target.Numbering = new NumberingRef(numId, level);
+            }
+        }
+
+        foreach (var tab in pPr.Elements(W + "tabs")?.Elements(W + "tab") ?? Enumerable.Empty<XElement>())
+        {
+            if (double.TryParse(Attr(tab, "pos"), NumberStyles.Float, Inv, out double pos))
+                target.TabStops.Add(TwipsToPt(pos.ToString(Inv)));
+        }
+        target.TabStops.Sort();
+    }
+
+    internal static void ApplyRunXml(RunProperties target, XElement rPr)
+    {
+        target.StyleId = Attr(rPr.Element(W + "rStyle"), "val") ?? target.StyleId;
+        if (rPr.Element(W + "rFonts") is { } fonts)
+        {
+            string? font = Attr(fonts, "eastAsia") ?? Attr(fonts, "ascii") ?? Attr(fonts, "hAnsi");
+            if (!string.IsNullOrWhiteSpace(font)) target.FontFamily = font;
+        }
+        if (rPr.Element(W + "sz") is { } sz && double.TryParse(Attr(sz, "val"), NumberStyles.Float, Inv, out double size))
+            target.FontSize = size / 2.0;
+        if (rPr.Element(W + "b") is { } b && Attr(b, "val") != "0" && Attr(b, "val") != "false")
+            target.Bold = true;
+        else if (rPr.Element(W + "b") is not null)
+            target.Bold = false;
+        if (rPr.Element(W + "i") is { } i && Attr(i, "val") != "0" && Attr(i, "val") != "false")
+            target.Italic = true;
+        else if (rPr.Element(W + "i") is not null)
+            target.Italic = false;
+        if (rPr.Element(W + "u") is { } u && Attr(u, "val") != "none")
+            target.Underline = true;
+        if (rPr.Element(W + "strike") is { } strike && Attr(strike, "val") != "0" && Attr(strike, "val") != "false")
+            target.Strike = true;
+        if (rPr.Element(W + "color") is { } color)
+            target.Color = ParseHexColor(Attr(color, "val"));
+        if (rPr.Element(W + "spacing") is { } spacing &&
+            double.TryParse(Attr(spacing, "val"), NumberStyles.Float, Inv, out double sp))
+            target.CharacterSpacing = sp / 20.0;
+    }
+}

@@ -1,0 +1,181 @@
+using Transtopdf.Core;
+
+namespace Transtopdf.Docx;
+
+internal sealed class ResolvedRun
+{
+    public string? FontFamily { get; set; }
+    public double FontSize { get; set; } = 10.5;
+    public bool Bold { get; set; }
+    public bool Italic { get; set; }
+    public bool Underline { get; set; }
+    public bool Strike { get; set; }
+    public PdfColor Color { get; set; } = PdfColor.Black;
+    public double CharacterSpacing { get; set; }
+
+    public ResolvedRun Clone() => new()
+    {
+        FontFamily = FontFamily,
+        FontSize = FontSize,
+        Bold = Bold,
+        Italic = Italic,
+        Underline = Underline,
+        Strike = Strike,
+        Color = Color,
+        CharacterSpacing = CharacterSpacing,
+    };
+}
+
+internal sealed class ResolvedParagraph
+{
+    public ParagraphAlignment Alignment { get; set; }
+    public double LeftIndent { get; set; }
+    public double RightIndent { get; set; }
+    public double FirstLineIndent { get; set; }
+    public double SpaceBefore { get; set; }
+    public double SpaceAfter { get; set; }
+    public double LineSpacing { get; set; } = 1.15;
+    public bool LineSpacingExact { get; set; }
+    public bool KeepNext { get; set; }
+    public bool KeepLines { get; set; }
+    public bool PageBreakBefore { get; set; }
+    public NumberingRef? Numbering { get; set; }
+    public double DefaultTabStop { get; set; } = 36;
+    public List<double> TabStops { get; set; } = new();
+    public ResolvedRun DefaultRun { get; set; } = new();
+}
+
+/// <summary>按「默认样式 → basedOn 链 → 段落样式 → 直接 pPr → 字符样式 → 直接 rPr」合并属性。</summary>
+internal sealed class StyleResolver
+{
+    private readonly StyleSheet _styles;
+
+    public StyleResolver(StyleSheet styles) => _styles = styles;
+
+    public ResolvedParagraph ResolveParagraph(ParagraphNode paragraph)
+    {
+        var p = new ParagraphProperties
+        {
+            DefaultTabStop = paragraph.Properties.DefaultTabStop,
+            Alignment = _styles.DefaultParagraph.Alignment,
+            LeftIndent = _styles.DefaultParagraph.LeftIndent,
+            RightIndent = _styles.DefaultParagraph.RightIndent,
+            FirstLineIndent = _styles.DefaultParagraph.FirstLineIndent,
+            SpaceBefore = _styles.DefaultParagraph.SpaceBefore,
+            SpaceAfter = _styles.DefaultParagraph.SpaceAfter,
+            LineSpacing = _styles.DefaultParagraph.LineSpacing,
+            LineSpacingExact = _styles.DefaultParagraph.LineSpacingExact,
+            KeepNext = _styles.DefaultParagraph.KeepNext,
+            KeepLines = _styles.DefaultParagraph.KeepLines,
+            PageBreakBefore = _styles.DefaultParagraph.PageBreakBefore,
+            TabStops = new List<double>(_styles.DefaultParagraph.TabStops),
+        };
+
+        string? styleId = paragraph.Properties.StyleId ?? _styles.DefaultParagraphStyleId;
+        var defaultRun = new ResolvedRun();
+        MergeRun(defaultRun, _styles.DefaultRun);
+        var chain = CollectParagraphChain(styleId);
+        foreach (var def in chain)
+        {
+            MergeParagraph(p, def.Paragraph);
+            MergeRun(defaultRun, def.Run);
+        }
+        MergeParagraph(p, paragraph.Properties);
+
+        return new ResolvedParagraph
+        {
+            Alignment = p.Alignment,
+            LeftIndent = p.LeftIndent,
+            RightIndent = p.RightIndent,
+            FirstLineIndent = p.FirstLineIndent,
+            SpaceBefore = p.SpaceBefore,
+            SpaceAfter = p.SpaceAfter,
+            LineSpacing = p.LineSpacing > 0 ? p.LineSpacing : 1.15,
+            LineSpacingExact = p.LineSpacingExact,
+            KeepNext = p.KeepNext,
+            KeepLines = p.KeepLines,
+            PageBreakBefore = p.PageBreakBefore,
+            Numbering = p.Numbering,
+            DefaultTabStop = p.DefaultTabStop > 0 ? p.DefaultTabStop : 36,
+            TabStops = p.TabStops,
+            DefaultRun = defaultRun,
+        };
+    }
+
+    public ResolvedRun ResolveRun(RunProperties? direct, ResolvedParagraph paragraph)
+    {
+        var run = paragraph.DefaultRun.Clone();
+        if (direct is null) return run;
+
+        if (!string.IsNullOrEmpty(direct.StyleId))
+        {
+            foreach (var def in CollectCharacterChain(direct.StyleId))
+                MergeRun(run, def.Run);
+        }
+        MergeRun(run, direct);
+        return run;
+    }
+
+    private List<ParagraphStyleDef> CollectParagraphChain(string? styleId)
+    {
+        var chain = new List<ParagraphStyleDef>();
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        string? current = styleId;
+        while (!string.IsNullOrEmpty(current) && visited.Add(current) &&
+               _styles.ParagraphStyles.TryGetValue(current, out var def))
+        {
+            chain.Add(def);
+            current = def.BasedOn;
+        }
+        chain.Reverse();
+        return chain;
+    }
+
+    private List<CharacterStyleDef> CollectCharacterChain(string? styleId)
+    {
+        var chain = new List<CharacterStyleDef>();
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        string? current = styleId;
+        while (!string.IsNullOrEmpty(current) && visited.Add(current) &&
+               _styles.CharacterStyles.TryGetValue(current, out var def))
+        {
+            chain.Add(def);
+            current = def.BasedOn;
+        }
+        chain.Reverse();
+        return chain;
+    }
+
+    private static void MergeParagraph(ParagraphProperties target, ParagraphProperties delta)
+    {
+        if (delta.StyleId is not null) target.StyleId = delta.StyleId;
+        if (delta.AlignmentSet)
+        {
+            target.Alignment = delta.Alignment;
+            target.AlignmentSet = true;
+        }
+        if (delta.LeftIndent != 0) target.LeftIndent = delta.LeftIndent;
+        if (delta.RightIndent != 0) target.RightIndent = delta.RightIndent;
+        if (delta.FirstLineIndent != 0) target.FirstLineIndent = delta.FirstLineIndent;
+        if (delta.SpaceBefore != 0) target.SpaceBefore = delta.SpaceBefore;
+        if (delta.SpaceAfter != 0) target.SpaceAfter = delta.SpaceAfter;
+        if (delta.LineSpacing != 1.15) { target.LineSpacing = delta.LineSpacing; target.LineSpacingExact = delta.LineSpacingExact; }
+        if (delta.KeepNext) target.KeepNext = true;
+        if (delta.KeepLines) target.KeepLines = true;
+        if (delta.PageBreakBefore) target.PageBreakBefore = true;
+        if (delta.Numbering is not null) target.Numbering = delta.Numbering;
+        if (delta.TabStops.Count > 0) target.TabStops = new List<double>(delta.TabStops);
+    }
+
+    private static void MergeRun(ResolvedRun target, RunProperties delta)
+    {
+        if (!string.IsNullOrWhiteSpace(delta.FontFamily)) target.FontFamily = delta.FontFamily;
+        if (delta.FontSize.HasValue && delta.FontSize.Value > 0) target.FontSize = delta.FontSize.Value;
+        if (delta.Bold) target.Bold = true;
+        if (delta.Italic) target.Italic = true;
+        if (delta.Underline) target.Underline = true;
+        if (delta.Strike) target.Strike = true;
+        if (delta.Color.HasValue) target.Color = delta.Color.Value;
+        if (delta.CharacterSpacing != 0) target.CharacterSpacing = delta.CharacterSpacing;
+    }
+}

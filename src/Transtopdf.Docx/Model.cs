@@ -1,0 +1,181 @@
+using Transtopdf.Core;
+
+namespace Transtopdf.Docx;
+
+internal enum ParagraphAlignment { Left, Center, Right, Justify }
+
+internal sealed class ParagraphProperties
+{
+    public string? StyleId { get; set; }
+    public ParagraphAlignment Alignment { get; set; } = ParagraphAlignment.Left;
+    public bool AlignmentSet { get; set; }
+    public double LeftIndent { get; set; }
+    public double RightIndent { get; set; }
+    public double FirstLineIndent { get; set; }
+    public double SpaceBefore { get; set; }
+    public double SpaceAfter { get; set; }
+    public double LineSpacing { get; set; } = 1.15;
+    public bool LineSpacingExact { get; set; }
+    public bool KeepNext { get; set; }
+    public bool KeepLines { get; set; }
+    public bool PageBreakBefore { get; set; }
+    public NumberingRef? Numbering { get; set; }
+    public double DefaultTabStop { get; set; } = 36;
+    public List<double> TabStops { get; set; } = new();
+}
+
+internal sealed class RunProperties
+{
+    public string? StyleId { get; set; }
+    public string? FontFamily { get; set; }
+    public double? FontSize { get; set; }
+    public bool Bold { get; set; }
+    public bool Italic { get; set; }
+    public bool Underline { get; set; }
+    public bool Strike { get; set; }
+    public PdfColor? Color { get; set; }
+    public double CharacterSpacing { get; set; }
+}
+
+internal sealed record NumberingRef(int NumId, int LevelIndex);
+
+internal abstract record BlockNode;
+
+internal sealed record ParagraphNode(ParagraphProperties Properties, List<InlineNode> Inlines) : BlockNode;
+
+internal sealed record TableNode(TableProperties Properties, List<TableRowNode> Rows) : BlockNode;
+
+internal abstract record InlineNode;
+
+internal sealed record RunNode(RunProperties Properties, string Text) : InlineNode;
+
+internal sealed record TabNode(RunProperties Properties) : InlineNode;
+
+internal sealed record BreakNode(RunProperties Properties, bool PageBreak) : InlineNode;
+
+internal sealed record FieldNode(string Instruction, List<InlineNode> CachedResult) : InlineNode;
+
+/// <summary>不受支持的图形/对象占位标记，按 ConversionOptions.ImageFallback 处理。</summary>
+internal sealed record UnsupportedObjectNode(string Kind) : InlineNode;
+
+internal sealed record BorderInfo(bool Present, PdfColor Color, double Width);
+
+internal sealed class TableBorders
+{
+    public BorderInfo Top { get; set; } = new(false, PdfColor.Black, 0.5);
+    public BorderInfo Bottom { get; set; } = new(false, PdfColor.Black, 0.5);
+    public BorderInfo Left { get; set; } = new(false, PdfColor.Black, 0.5);
+    public BorderInfo Right { get; set; } = new(false, PdfColor.Black, 0.5);
+    public BorderInfo InsideH { get; set; } = new(false, PdfColor.Black, 0.5);
+    public BorderInfo InsideV { get; set; } = new(false, PdfColor.Black, 0.5);
+}
+
+internal sealed class TableProperties
+{
+    public double[] ColumnWidths { get; set; } = Array.Empty<double>();
+    public double Width { get; set; }
+    public double LeftIndent { get; set; }
+    public TableBorders Borders { get; set; } = new();
+    public double CellMarginLeft { get; set; } = 5.4;
+    public double CellMarginRight { get; set; } = 5.4;
+    public double CellMarginTop { get; set; } = 0;
+    public double CellMarginBottom { get; set; } = 0;
+    public string? StyleId { get; set; }
+}
+
+internal sealed class TableRowNode
+{
+    public bool IsHeader { get; set; }
+    public bool CantSplit { get; set; }
+    public double Height { get; set; }
+    public bool HeightExact { get; set; }
+    public List<TableCellNode> Cells { get; set; } = new();
+}
+
+internal sealed class TableCellNode
+{
+    public int GridSpan { get; set; } = 1;
+    public bool IsVMergeContinue { get; set; }
+    public double? Width { get; set; }
+    public PdfColor? Shading { get; set; }
+    public TableBorders? Borders { get; set; }
+    public double? MarginLeft { get; set; }
+    public double? MarginRight { get; set; }
+    public double? MarginTop { get; set; }
+    public double? MarginBottom { get; set; }
+    public List<BlockNode> Blocks { get; set; } = new();
+}
+
+internal sealed class SectionModel
+{
+    public double PageWidth { get; set; } = 595.3;   // A4
+    public double PageHeight { get; set; } = 841.9;
+    public double MarginTop { get; set; } = 72;
+    public double MarginBottom { get; set; } = 72;
+    public double MarginLeft { get; set; } = 72;
+    public double MarginRight { get; set; } = 72;
+    public double Gutter { get; set; }
+    public bool DifferentFirstPage { get; set; }
+    public int? PageNumberStart { get; set; }
+    public string? HeaderDefaultId { get; set; }
+    public string? HeaderFirstId { get; set; }
+    public string? HeaderEvenId { get; set; }
+    public string? FooterDefaultId { get; set; }
+    public string? FooterFirstId { get; set; }
+    public string? FooterEvenId { get; set; }
+    public List<BlockNode> Blocks { get; set; } = new();
+}
+
+internal sealed class ParagraphStyleDef
+{
+    public string? BasedOn { get; set; }
+    public ParagraphProperties Paragraph { get; set; } = new();
+    public RunProperties Run { get; set; } = new();
+}
+
+internal sealed class CharacterStyleDef
+{
+    public string? BasedOn { get; set; }
+    public RunProperties Run { get; set; } = new();
+}
+
+internal sealed class StyleSheet
+{
+    public ParagraphProperties DefaultParagraph { get; set; } = new();
+    public RunProperties DefaultRun { get; set; } = new();
+    public Dictionary<string, ParagraphStyleDef> ParagraphStyles { get; set; } = new(StringComparer.Ordinal);
+    public Dictionary<string, CharacterStyleDef> CharacterStyles { get; set; } = new(StringComparer.Ordinal);
+    public string? DefaultParagraphStyleId { get; set; }
+    public string? DefaultCharacterStyleId { get; set; }
+}
+
+internal sealed class NumberingLevelDef
+{
+    public int LevelIndex { get; set; }
+    public string NumberFormat { get; set; } = "decimal";
+    public string LevelText { get; set; } = "%1.";
+    public double LeftIndent { get; set; }
+    public double Hanging { get; set; }
+    public string? FontFamily { get; set; }
+}
+
+internal sealed class NumberingModel
+{
+    public Dictionary<int, Dictionary<int, NumberingLevelDef>> AbstractNums { get; set; } = new();
+    public Dictionary<int, int> NumToAbstract { get; set; } = new();
+}
+
+internal sealed class HeaderFooterModel
+{
+    public List<BlockNode> Blocks { get; set; } = new();
+}
+
+internal sealed class DocumentModel
+{
+    public required List<SectionModel> Sections { get; init; }
+    public required StyleSheet Styles { get; init; }
+    public required NumberingModel Numbering { get; init; }
+    public required Dictionary<string, HeaderFooterModel> HeaderFooters { get; init; }
+    public bool EvenAndOddHeaders { get; init; }
+    public double DefaultTabStop { get; init; } = 36;
+}

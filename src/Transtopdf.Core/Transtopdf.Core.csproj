@@ -3,4 +3,13 @@
     <Description>Transtopdf 公共文档模型、选项与异常。</Description>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="HarfBuzzSharp" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Transtopdf" />
+    <InternalsVisibleTo Include="Transtopdf.Docx" />
+    <InternalsVisibleTo Include="Transtopdf.Pdf" />
+    <InternalsVisibleTo Include="Transtopdf.Tests" />
+  </ItemGroup>
 </Project>

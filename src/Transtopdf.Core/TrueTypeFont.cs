@@ -1,8 +1,6 @@
 using System.Globalization;
 using System.Text;
-using Transtopdf.Core;
-
-namespace Transtopdf.Pdf;
+namespace Transtopdf.Core;
 
 /// <summary>
 /// 轻量 SFNT/TTC 字体表解析：head / hhea / maxp / hmtx / cmap / name。
@@ -227,7 +225,17 @@ internal sealed class TrueTypeFont
         }
 
         if (bestOffset < 0)
-            throw new ConversionException("字体 cmap 表缺少可用的 Unicode 子表（format 4/12）。");
+        {
+            var found = new List<string>();
+            for (int i = 0; i < numTables; i++)
+            {
+                int rec = cmap.Offset + 4 + i * 8;
+                int subOffset = cmap.Offset + (int)U32(_data, rec + 4);
+                found.Add($"{U16(_data, rec)}/{U16(_data, rec + 2)}:fmt{U16(_data, subOffset)}");
+            }
+            throw new ConversionException(
+                "字体 cmap 表缺少可用的 Unicode 子表（format 4/12）：" + string.Join(", ", found));
+        }
 
         return bestFormat == 12 ? ParseCmapFormat12(bestOffset) : ParseCmapFormat4(bestOffset);
     }

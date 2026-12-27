@@ -1,0 +1,583 @@
+using System.Globalization;
+using System.Text;
+using Transtopdf.Core;
+
+namespace Transtopdf.Docx;
+
+/// <summary>
+/// DOCX 布局引擎：唯一几何来源。将文档 IR + 样式表转换为 DrawCommand / PdfPage。
+/// 内部使用「距页面顶部的 y」计算，输出时统一转换为 PDF 左下角原点坐标。
+/// </summary>
+internal sealed partial class LayoutEngine
+{
+    private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+
+    private readonly DocumentModel _model;
+    private readonly ConversionOptions _options;
+    private readonly StyleResolver _styles;
+    private readonly FontResolver _fonts;
+    private NumberingFormatter _numbering;
+    private readonly List<string> _warnings = new();
+    private readonly Dictionary<ResolvedRun, FontSource> _fontCache = new();
+
+    private int _currentPageNumber;
+    private int _knownTotalPages;
+    private List<PageBuilder> _pages = new();
+    private List<int> _pageSectionIndex = new();
+    private List<int> _pageNumbers = new();
+
+    public LayoutEngine(DocumentModel model, ConversionOptions options, FontResolver fonts)
+    {
+        _model = model;
+        _options = options;
+        _fonts = fonts;
+        _styles = new StyleResolver(model.Styles);
+        _numbering = new NumberingFormatter(model.Numbering);
+    }
+
+    public IReadOnlyList<string> Warnings => _warnings;
+
+    public IReadOnlyList<PdfPage> Layout()
+    {
+        // 两遍布局：第一遍确定总页数，第二遍使正文与页眉页脚中的 NUMPAGES 均准确
+        BuildPages(0);
+        int total = _pages.Count;
+        BuildPages(total);
+
+        var result = new List<PdfPage>(_pages.Count);
+        foreach (var page in _pages)
+            result.Add(new PdfPage(page.Width, page.Height, page.Commands));
+        return result;
+    }
+
+    private void BuildPages(int knownTotalPages)
+    {
+        _knownTotalPages = knownTotalPages;
+        _pages = new List<PageBuilder>();
+        _pageSectionIndex = new List<int>();
+        _pageNumbers = new List<int>();
+        _fontCache.Clear();
+        _warnings.Clear();
+        _numbering = new NumberingFormatter(_model.Numbering);
+
+        int nextPageNumber = 1;
+        for (int s = 0; s < _model.Sections.Count; s++)
+        {
+            var section = _model.Sections[s];
+            int pageNumber = section.PageNumberStart ?? nextPageNumber;
+            NewPage(section, s, pageNumber);
+
+            double y = section.MarginTop;
+            double contentBottom = section.PageHeight - section.MarginBottom;
+            double contentLeft = section.MarginLeft + section.Gutter;
+            double contentRight = section.PageWidth - section.MarginRight;
+            double contentWidth = Math.Max(20, contentRight - contentLeft);
+
+            foreach (var block in section.Blocks)
+            {
+                switch (block)
+                {
+                    case ParagraphNode paragraph:
+                        y = LayoutParagraph(paragraph, contentLeft, contentWidth, y, contentBottom, section);
+                        break;
+                    case TableNode table:
+                        y = LayoutTable(table, contentLeft, contentWidth, y, contentBottom, section);
+                        break;
+                }
+            }
+
+            nextPageNumber = _pageNumbers[^1] + 1;
+            RenderHeadersAndFooters(section, s, knownTotalPages > 0 ? knownTotalPages : _pages.Count);
+        }
+    }
+
+    private void NewPage(SectionModel section, int sectionIndex, int pageNumber)
+    {
+        _pages.Add(new PageBuilder(section.PageWidth, section.PageHeight));
+        _pageSectionIndex.Add(sectionIndex);
+        _pageNumbers.Add(pageNumber);
+        _currentPageNumber = pageNumber;
+    }
+
+    /// <summary>同节内分页：页号递增，页面尺寸继承当前节。</summary>
+    private void NextPage()
+    {
+        var section = _model.Sections[_pageSectionIndex[^1]];
+        NewPage(section, _pageSectionIndex[^1], _pageNumbers[^1] + 1);
+    }
+
+    private PageBuilder CurrentPage => _pages[^1];
+
+    private FontSource GetFont(ResolvedRun run)
+    {
+        if (!_fontCache.TryGetValue(run, out FontSource? font))
+        {
+            font = _fonts.Resolve(run.FontFamily, run.Bold, run.Italic);
+            _fontCache[run] = font;
+        }
+        return font;
+    }
+
+    // ---------------- 原子片段与行切分 ----------------
+
+    private sealed class AtomicPiece
+    {
+        public string Text = "";
+        public ResolvedRun Run = new();
+        public IReadOnlyList<ShapedGlyph> Glyphs = Array.Empty<ShapedGlyph>();
+        public double Width;
+        public bool IsSpace;
+        public bool IsTab;
+        public bool IsLineBreak;
+        public bool IsPageBreak;
+        public UnsupportedObjectNode? Unsupported;
+    }
+
+    private sealed class LayoutLine
+    {
+        public List<(double X, AtomicPiece Piece)> Items = new();
+        public double Width;
+        public double Height;
+        public double MaxFontSize;
+        public bool IsParagraphEnd;
+        public bool PageBreakAfter;
+    }
+
+    private List<AtomicPiece> ExpandInlines(IReadOnlyList<InlineNode> inlines, ResolvedParagraph paragraph,
+        string? numberingPrefix)
+    {
+        var pieces = new List<AtomicPiece>();
+        if (!string.IsNullOrEmpty(numberingPrefix))
+            AddTextPieces(pieces, numberingPrefix, paragraph.DefaultRun);
+        foreach (var inline in inlines)
+            ExpandInline(inline, paragraph, pieces);
+        return pieces;
+    }
+
+    private void ExpandInline(InlineNode inline, ResolvedParagraph paragraph, List<AtomicPiece> pieces)
+    {
+        switch (inline)
+        {
+            case RunNode run:
+                AddTextPieces(pieces, run.Text, _styles.ResolveRun(run.Properties, paragraph));
+                break;
+            case TabNode tab:
+                pieces.Add(new AtomicPiece { IsTab = true, Run = _styles.ResolveRun(tab.Properties, paragraph) });
+                break;
+            case BreakNode br:
+                pieces.Add(new AtomicPiece
+                {
+                    Run = _styles.ResolveRun(br.Properties, paragraph),
+                    IsLineBreak = !br.PageBreak,
+                    IsPageBreak = br.PageBreak,
+                });
+                break;
+            case FieldNode field:
+                string instruction = field.Instruction.ToUpperInvariant();
+                if (instruction.Contains("NUMPAGES", StringComparison.Ordinal))
+                    AddTextPieces(pieces, (_knownTotalPages > 0 ? _knownTotalPages : 1).ToString(Inv), paragraph.DefaultRun);
+                else if (instruction.Contains("PAGE", StringComparison.Ordinal))
+                    AddTextPieces(pieces, _currentPageNumber.ToString(Inv), paragraph.DefaultRun);
+                else
+                    foreach (var child in field.CachedResult)
+                        ExpandInline(child, paragraph, pieces);
+                break;
+            case UnsupportedObjectNode unsupported:
+                HandleUnsupported(unsupported, pieces, paragraph.DefaultRun);
+                break;
+        }
+    }
+
+    private void HandleUnsupported(UnsupportedObjectNode node, List<AtomicPiece> pieces, ResolvedRun run)
+    {
+        switch (_options.ImageFallback)
+        {
+            case ImageFallbackPolicy.Throw:
+                throw new ConversionException($"文档包含暂不支持的对象类型：{node.Kind}。");
+            case ImageFallbackPolicy.SkipWithWarning:
+                _warnings.Add($"已跳过暂不支持的对象：{node.Kind}。");
+                break;
+            default:
+                string label = $"[{node.Kind}]";
+                FontSource font = GetFont(run);
+                var glyphs = _fonts.Shape(label, font);
+                _warnings.Add($"已以占位框替代暂不支持的对象：{node.Kind}。");
+                pieces.Add(new AtomicPiece
+                {
+                    Text = label,
+                    Run = run,
+                    Glyphs = glyphs,
+                    Width = _fonts.MeasureWidth(glyphs, font, run.FontSize),
+                    Unsupported = node,
+                });
+                break;
+        }
+    }
+
+    private void AddTextPieces(List<AtomicPiece> pieces, string text, ResolvedRun run)
+    {
+        if (string.IsNullOrEmpty(text)) return;
+        FontSource font = GetFont(run);
+
+        int i = 0;
+        while (i < text.Length)
+        {
+            char c = text[i];
+            if (char.IsWhiteSpace(c))
+            {
+                int start = i;
+                while (i < text.Length && char.IsWhiteSpace(text[i])) i++;
+                string token = text[start..i];
+                var glyphs = _fonts.Shape(token, font);
+                pieces.Add(new AtomicPiece
+                {
+                    Text = token, Run = run, Glyphs = glyphs,
+                    Width = _fonts.MeasureWidth(glyphs, font, run.FontSize), IsSpace = true,
+                });
+                continue;
+            }
+
+            if (IsWordChar(c))
+            {
+                int start = i;
+                while (i < text.Length && IsWordChar(text[i])) i++;
+                string token = text[start..i];
+                var glyphs = _fonts.Shape(token, font);
+                pieces.Add(new AtomicPiece
+                {
+                    Text = token, Run = run, Glyphs = glyphs,
+                    Width = _fonts.MeasureWidth(glyphs, font, run.FontSize),
+                });
+                continue;
+            }
+
+            string single = text[i..(i + 1)];
+            var singleGlyphs = _fonts.Shape(single, font);
+            pieces.Add(new AtomicPiece
+            {
+                Text = single, Run = run, Glyphs = singleGlyphs,
+                Width = _fonts.MeasureWidth(singleGlyphs, font, run.FontSize),
+            });
+            i++;
+        }
+    }
+
+    private static bool IsWordChar(char c)
+        => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
+
+    private List<LayoutLine> SplitLines(List<AtomicPiece> pieces, ResolvedParagraph paragraph, double availableWidth)
+    {
+        var lines = new List<LayoutLine>();
+        var current = new LayoutLine();
+        double x = 0;
+        double limit = Math.Max(10, availableWidth - paragraph.FirstLineIndent);
+        double lineHeight = 0;
+        double maxFontSize = paragraph.DefaultRun.FontSize;
+        bool isFirstLine = true;
+
+        void Flush(bool pageBreakAfter = false)
+        {
+            while (current.Items.Count > 0 && current.Items[^1].Piece.IsSpace)
+                current.Items.RemoveAt(current.Items.Count - 1);
+            current.Width = x;
+            current.Height = lineHeight > 0 ? lineHeight : paragraph.DefaultRun.FontSize * 1.2 * paragraph.LineSpacing;
+            current.MaxFontSize = maxFontSize;
+            current.PageBreakAfter = pageBreakAfter;
+            lines.Add(current);
+            current = new LayoutLine();
+            x = 0;
+            lineHeight = 0;
+            maxFontSize = paragraph.DefaultRun.FontSize;
+            if (isFirstLine)
+            {
+                isFirstLine = false;
+                limit = Math.Max(10, availableWidth);
+            }
+        }
+
+        foreach (var piece in pieces)
+        {
+            if (piece.IsPageBreak)
+            {
+                Flush(pageBreakAfter: true);
+                continue;
+            }
+            if (piece.IsLineBreak)
+            {
+                Flush();
+                continue;
+            }
+            if (piece.IsSpace && current.Items.Count == 0)
+                continue;
+
+            double pieceWidth = piece.IsTab ? Math.Max(0, NextTabStop(x, paragraph) - x) : piece.Width;
+            if (!piece.IsSpace && x + pieceWidth > limit && current.Items.Count > 0)
+            {
+                Flush();
+                x = 0;
+                pieceWidth = piece.IsTab ? Math.Max(0, NextTabStop(0, paragraph)) : piece.Width;
+            }
+
+            if (piece.IsTab)
+            {
+                double nextTab = NextTabStop(x, paragraph);
+                current.Items.Add((nextTab - pieceWidth, piece));
+                x = nextTab;
+            }
+            else
+            {
+                current.Items.Add((x, piece));
+                x += pieceWidth;
+            }
+
+            lineHeight = Math.Max(lineHeight, piece.Run.FontSize * 1.2 * paragraph.LineSpacing);
+            maxFontSize = Math.Max(maxFontSize, piece.Run.FontSize);
+        }
+
+        if (current.Items.Count > 0)
+            Flush();
+        else if (lines.Count == 0)
+        {
+            current.Height = paragraph.DefaultRun.FontSize * 1.2 * paragraph.LineSpacing;
+            current.MaxFontSize = maxFontSize;
+            lines.Add(current);
+        }
+        lines[^1].IsParagraphEnd = true;
+        return lines;
+    }
+
+    private static double NextTabStop(double x, ResolvedParagraph paragraph)
+    {
+        foreach (double stop in paragraph.TabStops)
+            if (stop > x + 0.5) return stop;
+        double step = paragraph.DefaultTabStop > 0 ? paragraph.DefaultTabStop : 36;
+        return (Math.Floor(x / step) + 1) * step;
+    }
+
+    // ---------------- 段落绘制 ----------------
+
+    private double LayoutParagraph(
+        ParagraphNode paragraph,
+        double contentLeft,
+        double contentWidth,
+        double topY,
+        double contentBottom,
+        SectionModel section,
+        bool allowPageBreak = true)
+    {
+        var resolved = _styles.ResolveParagraph(paragraph);
+        string? prefix = resolved.Numbering is not null ? _numbering.Format(resolved.Numbering) : null;
+        double leftIndent = resolved.LeftIndent;
+        double avail = Math.Max(20, contentWidth - leftIndent - resolved.RightIndent);
+
+        var pieces = ExpandInlines(paragraph.Inlines, resolved, prefix);
+        var lines = SplitLines(pieces, resolved, avail);
+
+        double totalHeight = lines.Sum(l => l.Height) + resolved.SpaceBefore + resolved.SpaceAfter;
+        if (allowPageBreak && resolved.PageBreakBefore && topY > section.MarginTop + 0.1)
+        {
+            NextPage();
+            topY = section.MarginTop;
+        }
+        else if (allowPageBreak && resolved.KeepLines && topY + totalHeight > contentBottom)
+        {
+            NextPage();
+            topY = section.MarginTop;
+        }
+
+        topY += resolved.SpaceBefore;
+
+        for (int li = 0; li < lines.Count; li++)
+        {
+            var line = lines[li];
+            double lineHeight = resolved.LineSpacingExact ? resolved.LineSpacing : line.Height;
+            if (topY + lineHeight > contentBottom)
+            {
+                if (!allowPageBreak)
+                {
+                    _warnings.Add("表格单元格内容超出当前页可用空间，已截断。");
+                    return contentBottom;
+                }
+                NextPage();
+                topY = section.MarginTop;
+            }
+
+            double lineX = contentLeft + leftIndent + (li == 0 ? resolved.FirstLineIndent : 0);
+            double remaining = Math.Max(0, contentWidth - leftIndent - resolved.RightIndent - line.Width);
+            double alignmentOffset = resolved.Alignment switch
+            {
+                ParagraphAlignment.Center => remaining / 2,
+                ParagraphAlignment.Right => remaining,
+                _ => 0,
+            };
+            if (li == 0 && !string.IsNullOrEmpty(prefix))
+                alignmentOffset = 0;
+
+            DrawLine(line, lineX + alignmentOffset, topY, lineHeight);
+            topY += lineHeight;
+
+            if (allowPageBreak && line.PageBreakAfter && li + 1 < lines.Count)
+            {
+                NextPage();
+                topY = section.MarginTop;
+            }
+        }
+
+        return topY + resolved.SpaceAfter;
+    }
+
+    private void DrawLine(LayoutLine line, double startX, double topY, double lineHeight)
+    {
+        PageBuilder page = CurrentPage;
+        double baselineTop = topY + line.MaxFontSize * 0.82;
+        double baselinePdfY = page.Height - baselineTop;
+
+        // 合并同一行内字体/字号/颜色/装饰一致且位置连续的片段，避免逐字 BT/ET 导致文本抽取断行
+        double? runX = null;
+        double runWidth = 0;
+        FontSource? runFont = null;
+        ResolvedRun? runStyle = null;
+        var runText = new StringBuilder();
+        var runGlyphs = new List<ShapedGlyph>();
+
+        void Flush()
+        {
+            if (runX.HasValue && runGlyphs.Count > 0)
+            {
+                page.Commands.Add(new DrawTextCommand(
+                    runX.Value, baselinePdfY, runText.ToString(), runGlyphs.ToArray(),
+                    runFont!, runStyle!.FontSize, runStyle.Color));
+                if (runStyle.Underline)
+                    page.Commands.Add(new DrawLineCommand(
+                        runX.Value, baselinePdfY - 1.5, runX.Value + runWidth, baselinePdfY - 1.5,
+                        runStyle.Color, 0.5));
+                if (runStyle.Strike)
+                {
+                    double mid = baselinePdfY + runStyle.FontSize * 0.28;
+                    page.Commands.Add(new DrawLineCommand(
+                        runX.Value, mid, runX.Value + runWidth, mid, runStyle.Color, 0.5));
+                }
+            }
+            runX = null;
+            runWidth = 0;
+            runFont = null;
+            runStyle = null;
+            runText.Clear();
+            runGlyphs.Clear();
+        }
+
+        foreach (var (relativeX, piece) in line.Items)
+        {
+            if (piece.IsTab)
+            {
+                Flush();
+                continue;
+            }
+            double x = startX + relativeX;
+            FontSource font = GetFont(piece.Run);
+
+            if (piece.Unsupported is not null)
+            {
+                Flush();
+                double boxW = Math.Max(36, piece.Width + 8);
+                double boxH = Math.Max(14, piece.Run.FontSize * 1.3);
+                page.Commands.Add(new DrawRectangleCommand(
+                    x, page.Height - (topY + boxH), boxW, boxH,
+                    null, new PdfColor(160, 160, 160), 0.5));
+            }
+
+            if (piece.Glyphs.Count == 0)
+            {
+                Flush();
+                continue;
+            }
+
+            bool compatible = runX.HasValue && runFont!.Key == font.Key
+                && runStyle!.FontSize == piece.Run.FontSize
+                && runStyle.Color == piece.Run.Color
+                && runStyle.Underline == piece.Run.Underline
+                && runStyle.Strike == piece.Run.Strike
+                && Math.Abs(x - (runX.Value + runWidth)) < 0.3;
+            if (!compatible)
+            {
+                Flush();
+                runX = x;
+                runFont = font;
+                runStyle = piece.Run;
+            }
+            runText.Append(piece.Text);
+            runGlyphs.AddRange(piece.Glyphs);
+            runWidth += piece.Width;
+        }
+        Flush();
+    }
+
+    // ---------------- 页眉页脚 ----------------
+
+    private void RenderHeadersAndFooters(SectionModel section, int sectionIndex, int totalPages)
+    {
+        int firstIndex = _pages.Count - 1;
+        while (firstIndex > 0 && _pageSectionIndex[firstIndex - 1] == sectionIndex)
+            firstIndex--;
+
+        var savedPages = _pages;
+        try
+        {
+            for (int p = firstIndex; p < savedPages.Count; p++)
+            {
+                int pageNo = _pageNumbers[p];
+                bool isFirst = p == firstIndex && section.DifferentFirstPage;
+                bool isEven = _model.EvenAndOddHeaders && pageNo % 2 == 0;
+
+                string? headerId = isFirst ? section.HeaderFirstId
+                    : isEven ? section.HeaderEvenId ?? section.HeaderDefaultId
+                    : section.HeaderDefaultId;
+                string? footerId = isFirst ? section.FooterFirstId
+                    : isEven ? section.FooterEvenId ?? section.FooterDefaultId
+                    : section.FooterDefaultId;
+
+                _currentPageNumber = pageNo;
+                _knownTotalPages = totalPages;
+                _pages = new List<PageBuilder> { savedPages[p] };
+
+                double contentLeft = section.MarginLeft + section.Gutter;
+                double contentWidth = Math.Max(20, section.PageWidth - section.MarginLeft - section.MarginRight);
+                double headerTop = Math.Max(8, section.MarginTop * 0.35);
+                double footerTop = section.PageHeight - section.MarginBottom + 8;
+
+                if (headerId is not null && _model.HeaderFooters.TryGetValue(headerId, out var header))
+                {
+                    double y = headerTop;
+                    foreach (var block in header.Blocks)
+                        if (block is ParagraphNode hp)
+                            y = LayoutParagraph(hp, contentLeft, contentWidth, y, section.PageHeight, section);
+                }
+                if (footerId is not null && _model.HeaderFooters.TryGetValue(footerId, out var footer))
+                {
+                    double y = footerTop;
+                    foreach (var block in footer.Blocks)
+                        if (block is ParagraphNode fp)
+                            y = LayoutParagraph(fp, contentLeft, contentWidth, y, section.PageHeight, section);
+                }
+            }
+        }
+        finally
+        {
+            _pages = savedPages;
+            _currentPageNumber = _pageNumbers[^1];
+        }
+    }
+
+    private sealed class PageBuilder
+    {
+        public double Width { get; }
+        public double Height { get; }
+        public List<DrawCommand> Commands { get; } = new();
+
+        public PageBuilder(double width, double height)
+        {
+            Width = width;
+            Height = height;
+        }
+    }
+}

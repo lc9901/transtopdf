@@ -5,14 +5,15 @@
 | 阶段 | 状态 | 说明 |
 |---|---|---|
 | 阶段 0：规则与工程底座 | **已完成** | `.ai/` 规则、同步脚本、README、`doc/` 三份文档、`src/` 六项目骨架齐备；`SourceLink 8.0.0` 下 6 项目 `dotnet build -c Release` 全部成功（2 条无 Git 仓库警告属预期） |
-| 阶段 1：DOCX → PDF 可用 | **进行中** | 1.1 纯文本 + 字体裁剪 PDF 写入器闭环已通过编译与 4/4 测试（PDFiumCore 文本抽取 + 字体流体积断言）；下一步 1.2 OOXML 解析与布局 |
+| 阶段 1：DOCX → PDF 可用 | **进行中** | 1.1 字体裁剪 PDF 写入器闭环 + 1.2 OOXML 解析、样式继承、布局引擎与 `DocxConverter` 门面已完成，12/12 测试通过；下一步 1.3 图片嵌入与链接注释 |
 | 阶段 2：PPTX → PDF | 未开始 | DOCX 达基线后启动 |
 | 阶段 3：XLSX → PDF | 未开始 | DOCX 达基线后启动 |
 
 ## 下一步
 
-1. 进入 `src/Transtopdf.Docx` 的 OOXML 解析与布局引擎（阶段 1.2），按 `doc/02` 与 `.ai/modules/docx.md` 实施：先做样式解析、段落/字符格式化、页面与节、分页控制，再接入 `DrawCommand` 与 `PdfWriter`。
-2. 中文字体来源按 D8：宿主系统字体 + `ConversionOptions.FontDirectories`；CFF/OTF 子集化留待后续里程碑（当前明确报错）。
+1. 阶段 1.3：图片嵌入（`DrawImageCommand` + PDF Image XObject，JPEG `/DCTDecode` 透传、PNG `/FlateDecode` + `/SMask`）、超链接与书签 PDF 注释、`mc:AlternateContent` 实测样本、S1–S6 真实样本视觉回归。
+2. 阶段 1.4：表格跨页拆分单元格内容、浮动图片环绕、文本框递归、分栏、脚注尾注；CFF/OTF 子集化（当前仅 TrueType TTF/TTC，遇 CFF 明确报错）。
+3. 中文字体来源按 D8：宿主系统字体 + `ConversionOptions.FontDirectories`；开源 CJK 附属包待定。
 
 ## 变更记录
 
@@ -24,6 +25,8 @@
 - 2026-12-27：用户执行 `dotnet restore` / `dotnet build -c Release`；`Microsoft.SourceLink.GitHub 11.0.101` 的 MSBuild 任务需 .NET 10 运行时，降级为 `8.0.0` 后 6 项目全部编译成功，同步修正 `doc/01` 版本记录。
 - 2026-12-27：阶段 1.1 落地 `Core/DrawCommands.cs`、`Pdf/HarfBuzzNative.cs`、`Pdf/TrueTypeFont.cs`、`Pdf/PdfWriter.cs`、`Tests/PdfWriterTests.cs`；`Transtopdf.Pdf.csproj` 增加 `InternalsVisibleTo`。
 - 2026-12-27：用户授权助手自行执行编译与测试；修正 `TrueTypeFont.cs` 两处编译错误（IReadOnlyDictionary 参数、ulong/int 比较），并修正 `RETAIN_GIDS` 断言语义（保留 GID 数值不变，numGlyphs 收缩至 maxGid+1，而非保持原 numGlyphs）。`dotnet build -c Release` 6 项目成功，`dotnet test -c Release` 4/4 通过。
+- 2026-12-27：初始化 Git 并提交 `47d8f43`（阶段 0 + 1.1，29 文件），配置 `.gitattributes` 与规则同步产物排除。
+- 2026-12-27：阶段 1.2 落地 OOXML 解析与布局引擎：文本测量能力（HarfBuzzNative/TrueTypeFont）下沉到 `Transtopdf.Core`，新增 `ConversionOptions`/`FontResolver`；`Transtopdf.Docx` 新增 `Model.cs`、`DocxParser.cs`、`ContentParser.cs`、`StyleResolver.cs`、`NumberingFormatter.cs`、`LayoutEngine.cs`、`TableLayout.cs`；`Transtopdf` 新增 `DocxConverter` 门面；`Transtopdf.Tests` 新增 `DocxConverterTests`、`FontResolverTests`、`PdfiumHelper`。实测修复：OOXML 属性 `w:` 命名空间兼容、绘制指令合并（避免逐字 BT/ET 导致 PDFium 文本断行）、可变字形列表共享导致的清空、两遍布局编号计数器重置。`dotnet build -c Release` 成功，`dotnet test -c Release` 12/12 通过。
 
 ## 待确认
 

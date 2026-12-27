@@ -2,9 +2,7 @@ using System.Buffers;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
-using Transtopdf.Core;
-
-namespace Transtopdf.Pdf;
+namespace Transtopdf.Core;
 
 /// <summary>
 /// HarfBuzzSharp 自带 native libHarfBuzzSharp 的 P/Invoke 封装。
