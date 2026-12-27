@@ -461,11 +461,13 @@ internal static partial class DocxParser
                 {
                     target.LineSpacing = lineVal / 20.0;
                     target.LineSpacingExact = lineRule == "exact";
+                    target.LineSpacingAtLeast = lineRule == "atLeast";
                 }
                 else
                 {
                     target.LineSpacing = lineVal / 240.0;
                     target.LineSpacingExact = false;
+                    target.LineSpacingAtLeast = false;
                 }
             }
         }

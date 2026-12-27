@@ -58,6 +58,43 @@ public sealed class DocxConverterTests
     }
 
     [Fact]
+    public void Convert_LineSpacingAtLeast_TreatsValueAsTwipsMinimum()
+    {
+        // w:line="285" lineRule="atLeast" 表示最小行高 14.25pt，不是 14.25 倍行距；
+        // 40 行短文本应能排进 1 页（曾误按倍数计算导致 22 页）。
+        var builder = new DocxBuilder();
+        for (int i = 0; i < 40; i++)
+            builder.AddParagraph($"行{i}", p => p.SpacingBetweenLines =
+                new SpacingBetweenLines { Line = "285", LineRule = LineSpacingRuleValues.AtLeast });
+
+        using var docx = builder.Build();
+        using var pdf = new MemoryStream();
+        DocxConverter.Convert(docx, pdf);
+
+        string text = PdfiumHelper.ExtractTextWithPdfium(pdf.ToArray(), out int pageCount);
+        Assert.Equal(1, pageCount);
+        Assert.Contains("行39", text);
+    }
+
+    [Fact]
+    public void Convert_LineSpacingExact_UsesFixedPointHeight()
+    {
+        // 固定行高 30pt（line="600" exact），40 行需 1200pt，必然超过一页。
+        var builder = new DocxBuilder();
+        for (int i = 0; i < 40; i++)
+            builder.AddParagraph($"行{i}", p => p.SpacingBetweenLines =
+                new SpacingBetweenLines { Line = "600", LineRule = LineSpacingRuleValues.Exact });
+
+        using var docx = builder.Build();
+        using var pdf = new MemoryStream();
+        DocxConverter.Convert(docx, pdf);
+
+        string text = PdfiumHelper.ExtractTextWithPdfium(pdf.ToArray(), out int pageCount);
+        Assert.True(pageCount >= 2, $"固定行高 30pt × 40 行应至少 2 页，实际 {pageCount} 页。");
+        Assert.Contains("行39", text);
+    }
+
+    [Fact]
     public void Parse_Numbering_ReadsAbstractNumAndNum()
     {
         using var docx = new DocxBuilder()

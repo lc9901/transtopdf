@@ -36,6 +36,7 @@ internal sealed class ResolvedParagraph
     public double SpaceAfter { get; set; }
     public double LineSpacing { get; set; } = 1.15;
     public bool LineSpacingExact { get; set; }
+    public bool LineSpacingAtLeast { get; set; }
     public bool KeepNext { get; set; }
     public bool KeepLines { get; set; }
     public bool PageBreakBefore { get; set; }
@@ -65,6 +66,7 @@ internal sealed class StyleResolver
             SpaceAfter = _styles.DefaultParagraph.SpaceAfter,
             LineSpacing = _styles.DefaultParagraph.LineSpacing,
             LineSpacingExact = _styles.DefaultParagraph.LineSpacingExact,
+            LineSpacingAtLeast = _styles.DefaultParagraph.LineSpacingAtLeast,
             KeepNext = _styles.DefaultParagraph.KeepNext,
             KeepLines = _styles.DefaultParagraph.KeepLines,
             PageBreakBefore = _styles.DefaultParagraph.PageBreakBefore,
@@ -92,6 +94,7 @@ internal sealed class StyleResolver
             SpaceAfter = p.SpaceAfter,
             LineSpacing = p.LineSpacing > 0 ? p.LineSpacing : 1.15,
             LineSpacingExact = p.LineSpacingExact,
+            LineSpacingAtLeast = p.LineSpacingAtLeast,
             KeepNext = p.KeepNext,
             KeepLines = p.KeepLines,
             PageBreakBefore = p.PageBreakBefore,
@@ -159,7 +162,12 @@ internal sealed class StyleResolver
         if (delta.FirstLineIndent != 0) target.FirstLineIndent = delta.FirstLineIndent;
         if (delta.SpaceBefore != 0) target.SpaceBefore = delta.SpaceBefore;
         if (delta.SpaceAfter != 0) target.SpaceAfter = delta.SpaceAfter;
-        if (delta.LineSpacing != 1.15) { target.LineSpacing = delta.LineSpacing; target.LineSpacingExact = delta.LineSpacingExact; }
+        if (delta.LineSpacing != 1.15 || delta.LineSpacingExact || delta.LineSpacingAtLeast)
+        {
+            target.LineSpacing = delta.LineSpacing;
+            target.LineSpacingExact = delta.LineSpacingExact;
+            target.LineSpacingAtLeast = delta.LineSpacingAtLeast;
+        }
         if (delta.KeepNext) target.KeepNext = true;
         if (delta.KeepLines) target.KeepLines = true;
         if (delta.PageBreakBefore) target.PageBreakBefore = true;

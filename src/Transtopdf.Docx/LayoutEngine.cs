@@ -335,6 +335,10 @@ internal sealed partial class LayoutEngine
     private static bool IsWordChar(char c)
         => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
 
+    /// <summary>自动行距返回倍数；exact/atLeast 为固定磅值下限，自然行高按单倍计算。</summary>
+    private static double LineHeightMultiplier(ResolvedParagraph paragraph)
+        => paragraph.LineSpacingExact || paragraph.LineSpacingAtLeast ? 1.0 : paragraph.LineSpacing;
+
     private List<LayoutLine> SplitLines(List<AtomicPiece> pieces, ResolvedParagraph paragraph,
         double availableWidth, double maxImageHeight = 700)
     {
@@ -351,7 +355,7 @@ internal sealed partial class LayoutEngine
             while (current.Items.Count > 0 && current.Items[^1].Piece.IsSpace)
                 current.Items.RemoveAt(current.Items.Count - 1);
             current.Width = x;
-            current.Height = lineHeight > 0 ? lineHeight : paragraph.DefaultRun.FontSize * 1.2 * paragraph.LineSpacing;
+            current.Height = lineHeight > 0 ? lineHeight : paragraph.DefaultRun.FontSize * 1.2 * LineHeightMultiplier(paragraph);
             current.MaxFontSize = maxFontSize;
             current.PageBreakAfter = pageBreakAfter;
             lines.Add(current);
@@ -421,7 +425,7 @@ internal sealed partial class LayoutEngine
 
             double pieceHeight = piece.ImageHeight > 0
                 ? piece.ImageHeight
-                : piece.Run.FontSize * 1.2 * paragraph.LineSpacing;
+                : piece.Run.FontSize * 1.2 * LineHeightMultiplier(paragraph);
             lineHeight = Math.Max(lineHeight, pieceHeight);
             maxFontSize = Math.Max(maxFontSize, piece.Run.FontSize);
             current.HasImage |= piece.Image is not null;
@@ -431,7 +435,7 @@ internal sealed partial class LayoutEngine
             Flush();
         else if (lines.Count == 0)
         {
-            current.Height = paragraph.DefaultRun.FontSize * 1.2 * paragraph.LineSpacing;
+            current.Height = paragraph.DefaultRun.FontSize * 1.2 * LineHeightMultiplier(paragraph);
             current.MaxFontSize = maxFontSize;
             lines.Add(current);
         }
@@ -484,7 +488,11 @@ internal sealed partial class LayoutEngine
         for (int li = 0; li < lines.Count; li++)
         {
             var line = lines[li];
-            double lineHeight = resolved.LineSpacingExact ? resolved.LineSpacing : line.Height;
+            double lineHeight = resolved.LineSpacingExact
+                ? resolved.LineSpacing
+                : resolved.LineSpacingAtLeast
+                    ? Math.Max(line.Height, resolved.LineSpacing)
+                    : line.Height;
             if (topY + lineHeight > contentBottom)
             {
                 if (!allowPageBreak)

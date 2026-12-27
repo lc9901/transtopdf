@@ -14,8 +14,10 @@ internal sealed class ParagraphProperties
     public double FirstLineIndent { get; set; }
     public double SpaceBefore { get; set; }
     public double SpaceAfter { get; set; }
+    /// <summary>行距：自动行距时为倍数，exact/atLeast 时为磅值（point）。</summary>
     public double LineSpacing { get; set; } = 1.15;
     public bool LineSpacingExact { get; set; }
+    public bool LineSpacingAtLeast { get; set; }
     public bool KeepNext { get; set; }
     public bool KeepLines { get; set; }
     public bool PageBreakBefore { get; set; }
