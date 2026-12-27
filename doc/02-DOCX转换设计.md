@@ -1,0 +1,115 @@
+# 02 · DOCX 转换设计
+
+本文档定义 DOCX → PDF 的分层、数据模型、关键算法边界与公开 API 契约。OOXML 元素映射与硬事实见 `.ai/modules/docx.md`，PDF 输出与字体裁剪细节见 `.ai/modules/pdf-backend.md`。
+
+---
+
+## 1. 流水线总览
+
+```
+docx (ZIP/OOXML)
+  └─ OpenXmlParser（Transtopdf.Docx）
+       └─ DocumentModel（Transtopdf.Core，IR）
+            └─ LayoutEngine（Transtopdf.Docx / Core）
+                 ├─ 样式解析与单位换算
+                 ├─ 分页、换行、表格、页眉页脚
+                 ├─ HarfBuzzSharp 整形与字宽测量
+                 └─ 输出 DrawCommand 列表 + 每字体 GlyphId 集合
+                      └─ FontSubsetter（Transtopdf.Pdf）
+                           └─ PdfWriter（Transtopdf.Pdf，IPdfWriter）
+                                └─ PDF 字节流
+```
+
+约束：解析层不调用 PDF API、不做几何测量；布局层是唯一几何来源；写入层不认识 OOXML。
+
+## 2. 文档 IR 草案（`Transtopdf.Core`）
+
+| 类型 | 职责 |
+|---|---|
+| `DocumentModel` | 文档根，含节列表、样式表、编号定义、元数据、脚注/尾注容器 |
+| `SectionModel` | 页面尺寸、方向、页边距、装订线、分栏、页码起始、页眉页脚引用 |
+| `BlockNode`（抽象） | 块级节点基类：`ParagraphNode` / `TableNode` / `SdtNode` |
+| `ParagraphNode` | 段落属性 + `InlineNode` 序列 |
+| `InlineNode`（抽象） | `RunNode` / `TabNode` / `BreakNode` / `HyperlinkNode` / `ImageNode` / `FieldNode` / `BookmarkNode` |
+| `RunNode` | 文本与字符样式（字体族、字号、粗斜体、下划线、颜色、字距、缩放） |
+| `TableNode` / `TableRow` / `TableCell` | 列宽、合并跨度、边框、底纹、内边距、跨页重复表头、行不拆页 |
+| `StyleResolver` | 按 `basedOn` 链解析默认样式 → 段落样式 → 字符样式 → 直接格式 |
+| `DrawCommand`（抽象） | 写入层唯一输入：`DrawText` / `DrawImage` / `DrawRect` / `DrawLine` / `DrawPath` / `AnnotateLink` |
+| `ConversionOptions` | 公开选项：字体目录、DPI、安全上限、图片降级策略、修订处理策略、取消令牌 |
+
+IR 类型全部为 `internal`，不暴露到公开 API。
+
+## 3. 样式与单位
+
+- 单位统一换算为 **PDF point**（1 pt = 1/72 in）：twip ÷ 20，EMU ÷ 12700。
+- 坐标系统一为 PDF 原始坐标系：原点在页面左下角，Y 轴向上。
+- 样式优先级：默认样式 → `basedOn` 链 → 段落样式 → 直接 `pPr` → 字符样式 → 直接 `rPr`。
+- 中文字体回退顺序按主题字体（`theme1.xml` 的 `ea` / `latin`）→ 段落指定字体 → `ConversionOptions.FontFallbacks` → 系统默认。
+
+## 4. 布局引擎职责
+
+| 领域 | 规则 |
+|---|---|
+| 段落测量 | 用 HarfBuzzSharp 整形得到 glyph ID 与 advance 宽度，按行宽换行；处理 `w:tabs`、制表位与前导点 |
+| 分页约束 | `w:br type="page"`、`pageBreakBefore`、`keepNext`、`keepLines`、`cantSplit` 为硬约束 |
+| 表格 | 先按 `tblGrid` / `tblW` 定列宽，再逐行测量；`tblHeader` 跨页重复；`vMerge` 跨页继承；行高与单元格内边距参与分页 |
+| 页眉页脚 | 按节解析 `headerReference` / `footerReference`，支持 `titlePg` 首页不同与奇偶页不同；页码域 `PAGE` / `NUMPAGES` 在布局时求值 |
+| 图片 | `wp:extent` + `a:srcRect` + DPI 计算目标矩形；`mc:AlternateContent` 只取 `mc:Choice` 优先的一份 |
+| 文本框 | `wps:txbxContent` / `v:textbox` 作为独立内容流递归布局，按 `wp:anchor` 定位 |
+| 字形收集 | 每次 `DrawText` 把实际 glyph ID 累加到对应 `(fontFace, style)` 的集合中，供写入器统一子集化 |
+
+## 5. 阶段 1 对象范围
+
+**必做**：段落与字符样式、样式继承、编号列表、表格（合并/边框底纹/跨页表头/行不拆页）、节与页面、页眉页脚与页码、分页控制、超链接与书签、内嵌 JPEG/PNG 图片、域缓存与目录缓存、`mc:AlternateContent` 去重。
+
+**二期**：浮动图片环绕、文本框（DrawingML + VML）、基础形状、脚注尾注、分栏、批注与修订策略、OMML 公式、目录重算。
+
+**降级/占位**：OLE、图表、SmartArt、复杂渐变阴影、东亚禁则与标点压缩。
+
+**不做**：ActiveX、宏、外部数据连接。
+
+## 6. 公开 API 契约（草案）
+
+```csharp
+namespace Transtopdf;
+
+public static class DocxConverter
+{
+    public static void Convert(Stream docx, Stream pdf, ConversionOptions? options = null);
+    public static Task ConvertAsync(Stream docx, Stream pdf,
+        ConversionOptions? options = null, CancellationToken cancellationToken = default);
+    public static void Convert(string docxPath, string pdfPath, ConversionOptions? options = null);
+}
+
+public sealed class ConversionOptions
+{
+    public IReadOnlyList<string>? FontDirectories { get; set; }
+    public IReadOnlyList<string>? FontFallbacks { get; set; }
+    public int MaxZipEntries { get; set; } = 4096;
+    public long MaxUncompressedEntryBytes { get; set; } = 256 * 1024 * 1024;
+    public long MaxTotalUncompressedBytes { get; set; } = 1024L * 1024 * 1024;
+    public bool AcceptRevisions { get; set; } = true;
+    public ImageFallbackPolicy ImageFallback { get; set; } = ImageFallbackPolicy.PlaceholderWithWarning;
+}
+
+public sealed class ConversionException : Exception { /* 公开、稳定的异常信息 */ }
+```
+
+约定：可重入、线程安全、无跨调用共享状态；不暴露内部 IR 类型；不泄露宿主绝对路径。
+
+## 7. 项目职责（`src/`）
+
+| 项目 | 职责 | 进 NuGet 主包 |
+|---|---|---|
+| `Transtopdf.Core` | 文档 IR、公共模型、异常、选项、字体注册表 | 是 |
+| `Transtopdf.Docx` | OOXML 解析、样式解析、布局引擎、HarfBuzz 整形 | 是 |
+| `Transtopdf.Pdf` | `IPdfWriter`、自研 PDF 写入器、`FontSubsetter`、图像嵌入 | 是 |
+| `Transtopdf` | NuGet 主包门面，聚合上述三者，导出 `DocxConverter` | 是（唯一主包） |
+| `Transtopdf.Tests` | 单元测试、端到端样本、PDFiumCore 视觉回归 | 否 |
+| `Transtopdf.Samples` | CLI 演示，便于手工验证 | 否 |
+
+## 8. 安全约束
+
+- `XmlReaderSettings.DtdProcessing = Prohibit`、`XmlResolver = null`；不自动下载外部关系。
+- ZIP 条目数、单条目解压大小、总解压倍率按 `ConversionOptions` 上限校验；条目路径做穿越检查。
+- 缺失 part、损坏图片、未知 `r:id`、子集化失败：抛公开异常或按明确策略降级，不静默忽略。

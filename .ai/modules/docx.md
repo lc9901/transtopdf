@@ -1,0 +1,62 @@
+# 子规则：DOCX 解析与映射领域约定
+
+**读取时机**：任务涉及 `Transtopdf.Docx`、OOXML 元素映射、样式、表格、文本框、目录/域、编号列表时，动手前先读完本文件。
+
+本文件只记"会直接导致写错代码"的硬事实与阶段边界。方案取舍与决策依据在 `doc/01-总体方案与选型.md`、`doc/02-DOCX转换设计.md`。
+
+---
+
+## 1. OOXML 包入口（DocumentFormat.OpenXml，命名空间 `w:`）
+
+| Part | 用途 |
+|---|---|
+| `word/document.xml` | 正文块级流（`w:body` 下 `w:p` / `w:tbl` / `w:sdt` / `w:sectPr`） |
+| `word/styles.xml` | 段落/字符/表格/编号样式，`basedOn` 继承链 |
+| `word/numbering.xml` | `abstractNum` / `num` / `lvl`，多级编号与项目符号 |
+| `word/theme/theme1.xml` | 主题字体与配色，中文字体回退依据 |
+| `word/settings.xml` | `evenAndOddHeaders`、`defaultTabStop`、`compat` 兼容开关 |
+| `word/header*.xml` / `word/footer*.xml` | 由 `w:headerReference` / `w:footerReference` 按 `r:id` 关联 |
+| `word/footnotes.xml` / `endnotes.xml` / `comments.xml` | 脚注、尾注、批注 |
+| `word/media/*` | 图片二进制，由 `a:blip r:embed` 按 `r:id` 关联 |
+| `[Content_Types].xml` 与 `*.rels` | 内容类型与关系解析入口，禁止手工拼路径 |
+
+关系一律通过 `OpenXmlPart` 的 `GetPartById(r:id)` 获取，不按文件名猜测。
+
+## 2. 块级与内联对象映射
+
+| 类别 | 元素 | 处理要点 |
+|---|---|---|
+| 段落/run | `w:p` / `w:r` / `w:rPr` / `w:pPr` | 样式继承顺序：默认样式 → `basedOn` 链 → 段落样式 → 直接 `pPr` → 字符样式 → 直接 `rPr` |
+| 表格 | `w:tbl` | `tblGrid`/`gridCol` 定宽；`gridSpan` 横合并、`vMerge` 纵合并；`tblHeader` 跨页重复表头、`cantSplit` 行不拆页；`tc` 内可递归嵌套段落与表格 |
+| 节与页面 | `w:sectPr` | 纸型、方向、页边距、装订线、分栏 `w:cols`、`pgNumType` 起始页码；`w:titlePg` 首页不同 |
+| 页眉页脚 | `headerReference` / `footerReference` | 页眉页脚内部也走同一套段落/表格/图片渲染管线 |
+| 编号列表 | `w:numPr` + `numbering.xml` | 多级编号、中文数字、项目符号、悬挂缩进 |
+| 分页与保持 | `w:br type="page"`、`pageBreakBefore`、`keepNext`、`keepLines` | 布局引擎硬约束，不得忽略 |
+| 制表符/符号 | `w:tab`、`w:sym`、`w:br`、`w:noBreakHyphen` | `w:tabs` 决定落点，目录前导点依赖制表位 |
+| 超链接/书签 | `w:hyperlink`、`w:bookmarkStart/End` | 输出 PDF 链接注释；内部 `w:anchor` 映射到书签目标 |
+| 域与目录 | `w:fldChar` / `w:instrText` / `w:fldSimple` / `w:sdt` | **优先渲染域缓存结果**（见第 3 节） |
+| 内嵌/浮动图 | `w:drawing`（`wp:inline` / `wp:anchor`）、`w:pict`（VML） | `wp:extent`、`a:srcRect`、`wp:effectExtent` 决定目标矩形 |
+| 文本框 | `wps:txbx` → `w:txbxContent`、`v:textbox` | 内部是完整段落流甚至表格，必须递归进布局引擎 |
+| 脚注尾注 | `footnotes.xml` / `endnotes.xml` + `w:footnoteReference` | 二期 |
+| 批注/修订 | `comments.xml`、`w:ins` / `w:del` | 二期；默认接受修订、不渲染批注，策略须可配置 |
+| 数学公式 | `m:oMath` / `m:oMathPara` | 二期，先占位 |
+| OLE/图表/SmartArt | `w:object`、`c:chart`、`dgm:` | 降级占位图 + 明确告警 |
+
+## 3. 三个会导致渲染错误的硬事实
+
+1. **`mc:AlternateContent` 只能取一份**：同一图形常同时带 `mc:Choice`（DrawingML）与 `mc:Fallback`（VML）。优先取 `mc:Choice`；两份都渲染会导致图片/文本框重复出现。
+2. **目录渲染域缓存，不重算页码**：Word 保存时已把 `TOC` 域的结果（条目、前导点、页码、超链接）缓存在 `w:fldCharType="separate"` 与 `end` 之间。直接渲染缓存即可；只有缓存缺失或显式要求重算时才按标题样式生成。目录常包在 `w:sdt`（`docPartGallery="Table of Contents"`）里，不得把 `w:sdt` 漏读或读两遍。
+3. **页眉页脚、文本框、表格单元格都是递归内容流**：解析与布局必须能重入，不能假设只有 `w:body` 一层。
+
+## 4. 安全与解析上限
+
+- `XmlReaderSettings.DtdProcessing = Prohibit`、`XmlResolver = null`；不自动下载任何外部关系。
+- ZIP 条目数、单条目解压大小、总解压倍率设上限；条目路径做穿越校验。
+- 缺失 part、损坏图片、未知 `r:id` 一律记录明确告警或抛公开异常，不静默跳过。
+
+## 5. 阶段分级（与 `rules.md` 第 0 节一致）
+
+- **阶段 1 必做**：段落与样式、编号列表、表格（合并/跨页表头/行不拆）、节与页面、页眉页脚页码、分页控制、超链接/书签、内嵌图片（JPEG/PNG）、域缓存与目录缓存、`mc:AlternateContent` 去重。
+- **DOCX 二期**：浮动环绕、文本框（DrawingML + VML）、基础形状、脚注尾注、分栏、批注/修订、OMML 公式、目录重算。
+- **降级/占位**：OLE、图表、SmartArt、复杂渐变阴影、东亚禁则与标点压缩。
+- **明确不做**：ActiveX、宏、外部数据连接。

@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>自研 PDF 写入器与 HarfBuzz 字体子集化。</Description>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="HarfBuzzSharp" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Transtopdf.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Transtopdf.Core\Transtopdf.Core.csproj" />
+  </ItemGroup>
+</Project>

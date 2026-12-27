@@ -1,0 +1,61 @@
+# transtopdf
+
+C# 实现的 `docx` / `pptx` / `xlsx` → PDF 转换库，最终产物为可打包 NuGet 的 DLL。
+
+**核心约束**：全进程内解析与生成，不依赖 Microsoft Office、WPS、OnlyOffice、LibreOffice、COM 自动化或任何外部转换进程；PDF 必须做字体子集裁剪，不整份嵌入字体。
+
+## 当前状态
+
+- 阶段 0（规则与工程底座）：`.ai/` 规则与同步脚本、文档、工程骨架已就绪；业务代码尚未开始。
+- 阶段 1（DOCX → PDF）：进行中，优先实现。
+- 阶段 2 / 3（PPTX / XLSX）：DOCX 达验收基线后启动。
+
+## 技术路线
+
+```
+OOXML 解析（DocumentFormat.OpenXml）→ 文档 IR → 布局引擎 → 绘制指令 + glyph 使用集合
+                                                        │
+                                   ┌────────────────────┴────────────────────┐
+                                   ▼                                         ▼
+                     HarfBuzzSharp 整形/测字宽                    hb-subset 字体裁剪
+                                   └────────────────────┬────────────────────┘
+                                                        ▼
+                                        IPdfWriter → 子集化 PDF
+```
+
+- 目标框架：**.NET 8.0**
+- 主包运行时依赖：`DocumentFormat.OpenXml`（MIT）+ `HarfBuzzSharp`（MIT）
+- PDFiumCore（Apache-2.0）：仅测试项目使用，负责渲染页图与文本抽取校验
+- SkiaSharp（MIT）：可选依赖，仅用于非 JPEG/PNG 位图解码与复杂图形降级；不参与 PDF 生成
+- 字体来源：默认使用宿主系统字体，可通过 `ConversionOptions.FontDirectories` 扩展；是否提供开源 CJK 字体附属包待定
+
+## 目录结构
+
+```
+transtopdf/
+├── README.md                  # 项目入口（本文件）
+├── PROGRESS.md                # 进度唯一源
+├── doc/                       # 全部文档（doc/README.md 为索引）
+├── .ai/                       # AI 协作规则唯一源
+├── scripts/                   # 辅助脚本（含 .ai 规则同步脚本）
+└── src/                       # 全部代码与构建产物
+```
+
+## 规则同步
+
+改完 `.ai/` 后运行一次：
+
+```bash
+node scripts/link-ai-rules.mjs          # 同步到各 AI 工具
+node scripts/link-ai-rules.mjs --check  # 检查是否漂移
+```
+
+Windows 可用 `scripts\link-ai-rules.bat`，Linux/Git Bash 可用 `sh scripts/link-ai-rules.sh`。
+
+## 文档索引
+
+详见 [`doc/README.md`](doc/README.md)。关键决策见 [`doc/01-总体方案与选型.md`](doc/01-总体方案与选型.md)，DOCX 设计见 [`doc/02-DOCX转换设计.md`](doc/02-DOCX转换设计.md)，验收基线见 [`doc/03-验收样本与基线.md`](doc/03-验收样本与基线.md)。
+
+## 许可
+
+项目代码拟采用 MIT；所有运行时依赖均为 MIT / Apache-2.0，可随 NuGet 自由分发。禁止引入 AGPL、商业许可或限制通用 PDF 生成库分发的依赖（详见 `doc/01` 许可矩阵）。

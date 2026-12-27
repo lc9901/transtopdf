@@ -1,0 +1,65 @@
+# 子规则：PDF 输出、字体裁剪与图像嵌入约定
+
+**读取时机**：任务涉及 `Transtopdf.Pdf`、`IPdfWriter`、字体子集化、图像嵌入、PDF 校验或依赖许可时，动手前先读完本文件。
+
+本文件只记"会直接导致写错代码"的硬事实。选型推导与实测数据在 `doc/01-总体方案与选型.md`。
+
+---
+
+## 1. 坐标系与单位（全链路统一）
+
+- OOXML 用 twip（1 twip = 1/1440 in = 1/20 pt），EMU（1 EMU = 1/914400 in = 1/12700 pt）；PDF 用 **point（1 pt = 1/72 in）**，原点在**页面左下角**、Y 轴向上。
+- 布局引擎统一以 PDF point 输出绘制指令；解析层只做单位换算，不自行决定页内位置。
+- 文本基线、行高、单元格内边距、图片目标矩形必须显式换算，禁止混用单位。
+
+## 2. 字体裁剪（硬指标，不得绕过）
+
+流程：布局阶段按字体 face 收集实际绘制的 glyph ID 并集 → `hb-subset` 生成子集 → 写入 PDF 字体对象。
+
+| 字体类型 | PDF 对象 | 子集字体流 |
+|---|---|---|
+| TrueType（TTF / TTC 单 face） | `Type0` / `CIDFontType2` + `/Encoding /Identity-H` + `/CIDToGIDMap /Identity` + `/W` + `/ToUnicode` | `/FontFile2` |
+| CFF / OTF | `Type0` / `CIDFontType0` + `/Encoding /Identity-H` + `/W` + `/ToUnicode` | `/FontFile3`（`/Subtype /CIDFontType0C`） |
+
+- `hb-subset` 必须开 **`HB_SUBSET_FLAGS_RETAIN_GIDS`**：保留原 glyph ID，未用字形置空，内容流无需重写。
+- `hb-subset` 位于 HarfBuzzSharp 自带的 native `libharfbuzz` 中，托管 API 未暴露 `Subsetter`，通过 P/Invoke 调用；参数、结构体布局与返回值检查须有单元测试。
+- TTC 先按 face index 抽取单 face 再子集化；`/BaseFont` 加 6 字母子集标签（如 `ABCDEF+SimSun`）；每个字体维护 `/ToUnicode` CMap 保证文本可检索、可抽取。
+- 子集失败时**不得静默回退整份嵌入**，必须报错或按 `ConversionOptions` 明确策略处理。
+- 验收：中文样本（300–500 个不同汉字）嵌入字体流总量在几十~两百 KB 量级；PDFiumCore 抽取文本与源文档一致。
+
+## 3. 图像嵌入分级
+
+| 格式 | 方式 |
+|---|---|
+| JPEG | 字节透传为 Image XObject，`/Filter /DCTDecode`，不解码不重编码 |
+| PNG | 解析 IHDR/IDAT，按 `/Predictor 15` 写 `/Filter /FlateDecode`；RGBA 拆出 `/SMask` 灰度蒙版 |
+| BMP / GIF / TIFF / WEBP | 可选 SkiaSharp（MIT）解码为 RGBA 后编码为 JPEG 或 FlateDecode |
+| EMF / WMF | SkiaSharp 无完整解析器；v1 输出占位图 + 明确告警，二期再接专门渲染器 |
+
+图像尺寸、裁剪（`a:srcRect`）、旋转与 DPI 由布局引擎算成目标矩形；写入器只负责放置 XObject 与 `/CTM`。
+
+## 4. 明确禁止与许可红线
+
+- **禁止用 SkiaSharp 的 `SKDocument.CreatePdf` 生成 PDF**：官方 NuGet 构建未开启 `skia_use_harfbuzz` / `skia_pdf_subset_harfbuzz`，会整份嵌入字体（实测 5 个日文字符 → 8.16 MB PDF）。
+- **禁止用 PDFiumCore 生成 PDF**：无字体子集化 API，编辑接口只是裸对象级；PDFiumCore 仅用于测试校验。
+- **禁止引入**：
+  - `SixLabors.ImageSharp` 3+（Split License，4.0 起直接依赖需构建期 license key）
+  - QuestPDF（Community License 限制通用 PDF 生成库/SDK）
+  - iText / PdfSharp / Aspose / IronPDF 等 AGPL 或商业库
+  - 需商业授权的字体随包分发
+- 主包运行时依赖只应有 `DocumentFormat.OpenXml`（MIT）+ `HarfBuzzSharp`（MIT）；SkiaSharp 与 PDFiumCore 不进主包依赖。
+
+## 5. PDFiumCore 校验项（仅 `Transtopdf.Tests`）
+
+每次端到端测试至少断言：
+1. 文档可正常打开、页数与页面尺寸符合 `w:sectPr`；
+2. 逐页渲染为位图，与基线页图做视觉回归比对；
+3. 抽取全文文本与源文档一致（验证 `/ToUnicode` 在子集化后仍正确）；
+4. 枚举嵌入字体流大小，确认未出现整字体嵌入；
+5. 检查超链接注释、书签目标与图像数量。
+
+## 6. PDF 结构合规
+
+- 对象表与 xref 必须可被 PDFiumCore 与常见阅读器正常解析；使用对象流或增量更新时须有对应测试。
+- 内容流使用 FlateDecode 压缩；图像与字体流同样压缩。
+- 文档元数据（标题、作者、创建时间）来自 OOXML `core.xml`，不泄露宿主路径。

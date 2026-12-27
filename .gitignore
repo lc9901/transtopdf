@@ -1,0 +1,34 @@
+# 构建产物与依赖缓存
+bin/
+obj/
+build/
+TestResults/
+*.nupkg
+*.snupkg
+.vs/
+.idea/
+*.user
+
+# 临时文件与中间产物
+scripts/tmp/
+
+# 本地敏感配置
+*.env
+*.env.local
+sixlabors.lic
+
+# 编辑器与日志
+.vscode/
+logs/
+*.log
+.DS_Store
+Thumbs.db
+
+# AI 工具本地数据（含 memory）
+.workbuddy/
+.codebuddy/
+
+# 由 scripts/link-ai-rules.mjs 生成的规则链接（机器本地产物，不入库）
+# 唯一规则源是 .ai/；clone 后跑 scripts/link-ai-rules.bat 重建
+AGENTS.md
+CLAUDE.md

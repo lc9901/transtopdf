@@ -1,0 +1,429 @@
+using System.Globalization;
+using System.IO.Compression;
+using System.Text;
+using Transtopdf.Core;
+
+namespace Transtopdf.Pdf;
+
+/// <summary>PDF 写入器可选项；元数据不接受宿主路径。</summary>
+internal sealed class PdfWriterOptions
+{
+    public string? Title { get; set; }
+    public string? Author { get; set; }
+    public DateTimeOffset? CreationTime { get; set; }
+    public CompressionLevel CompressionLevel { get; set; } = CompressionLevel.Optimal;
+}
+
+/// <summary>
+/// 最小闭环 PDF 写入器：Type0 / CIDFontType2 + Identity-H + CIDToGIDMap /Identity
+/// + /W + /ToUnicode + /FontFile2（hb-subset RETAIN_GIDS 子集）+ 经典 xref。
+/// </summary>
+internal sealed class PdfWriter
+{
+    private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+
+    private readonly List<byte[]> _objects = new();
+    private readonly Dictionary<string, FontGroup> _fontGroups = new(StringComparer.Ordinal);
+    private readonly PdfWriterOptions _options;
+
+    private PdfWriter(PdfWriterOptions options) => _options = options;
+
+    public static byte[] Write(IReadOnlyList<PdfPage> pages, PdfWriterOptions? options = null)
+    {
+        if (pages is null || pages.Count == 0)
+            throw new ConversionException("PDF 至少需要一个页面。");
+        foreach (var page in pages)
+        {
+            if (page.Width <= 0 || page.Height <= 0)
+                throw new ConversionException("页面尺寸必须为正数。");
+        }
+
+        var writer = new PdfWriter(options ?? new PdfWriterOptions());
+        return writer.Build(pages);
+    }
+
+    private byte[] Build(IReadOnlyList<PdfPage> pages)
+    {
+        // 预留对象 1（Catalog）与 2（Pages）
+        AddObject(Array.Empty<byte>());
+        AddObject(Array.Empty<byte>());
+
+        // 阶段 A：收集字体组与已用字形，必须先于内容流生成（确定 /F 资源编号）
+        var pageFontKeys = new List<List<string>>(pages.Count);
+        foreach (var page in pages)
+        {
+            var usedKeys = new List<string>();
+            var usedSet = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var command in page.Commands)
+            {
+                if (command is not DrawTextCommand text) continue;
+                var group = GetOrCreateFontGroup(text.Font);
+                if (usedSet.Add(group.Source.Key))
+                    usedKeys.Add(group.Source.Key);
+                CollectGlyphs(group, text.Glyphs);
+            }
+            pageFontKeys.Add(usedKeys);
+        }
+
+        // 阶段 B：写字体对象并分配每页资源编号
+        var fontObjects = new Dictionary<string, int>(StringComparer.Ordinal);
+        int nextResourceId = 1;
+        foreach (var group in _fontGroups.Values)
+        {
+            group.ResourceId = nextResourceId++;
+            fontObjects[group.Source.Key] = WriteFontObjects(group);
+        }
+
+        // 阶段 C：生成内容流与页面对象
+        var pageIds = new List<int>(pages.Count);
+        for (int p = 0; p < pages.Count; p++)
+        {
+            var page = pages[p];
+            var content = new StringBuilder();
+            foreach (var command in page.Commands)
+            {
+                switch (command)
+                {
+                    case DrawTextCommand text:
+                        AppendText(content, _fontGroups[text.Font.Key], text);
+                        break;
+                    case DrawRectangleCommand rect:
+                        AppendRectangle(content, rect);
+                        break;
+                    case DrawLineCommand line:
+                        AppendLine(content, line);
+                        break;
+                    default:
+                        throw new ConversionException("未知的绘制指令类型。");
+                }
+            }
+
+            byte[] contentBytes = Deflate(Encoding.Latin1.GetBytes(content.ToString()), _options.CompressionLevel);
+            int contentId = AddObject(MakeStream("/Filter /FlateDecode", contentBytes));
+
+            var resources = new StringBuilder();
+            foreach (string key in pageFontKeys[p])
+            {
+                var group = _fontGroups[key];
+                resources.Append("/F").Append(group.ResourceId).Append(' ')
+                    .Append(fontObjects[key]).Append(" 0 R ");
+            }
+            string pageDict = string.Format(Inv,
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {0} {1}] /Resources << /Font << {2}>> >> /Contents {3} 0 R >>",
+                Fmt(page.Width), Fmt(page.Height), resources, contentId);
+            pageIds.Add(AddObject(Encoding.Latin1.GetBytes(pageDict)));
+        }
+
+        _objects[0] = Encoding.Latin1.GetBytes("<< /Type /Catalog /Pages 2 0 R >>");
+        var kids = new StringBuilder();
+        foreach (int id in pageIds)
+            kids.Append(id).Append(" 0 R ");
+        _objects[1] = Encoding.Latin1.GetBytes(
+            "<< /Type /Pages /Kids [" + kids + "] /Count " + pageIds.Count.ToString(Inv) + " >>");
+
+        int infoId = AddObject(BuildInfoObject());
+
+        return Serialize(infoId);
+    }
+
+    private FontGroup GetOrCreateFontGroup(FontSource source)
+    {
+        if (_fontGroups.TryGetValue(source.Key, out var existing))
+            return existing;
+
+        var parsed = TrueTypeFont.Parse(source.Data, source.FaceIndex);
+        if (parsed.IsCff)
+            throw new ConversionException("当前阶段仅支持 TrueType 字体子集化，CFF/OTF 将在后续里程碑支持。");
+
+        var group = new FontGroup
+        {
+            Source = source,
+            Font = parsed,
+            BaseFont = source.SubsetTag + "+" + parsed.PostScriptName
+        };
+        _fontGroups[source.Key] = group;
+        return group;
+    }
+
+    private static void CollectGlyphs(FontGroup group, IReadOnlyList<ShapedGlyph> glyphs)
+    {
+        if (glyphs is null) return;
+        foreach (var g in glyphs)
+        {
+            if (g.GlyphId >= group.Font.NumGlyphs)
+                throw new ConversionException("字形索引超出字体范围。");
+
+            uint unicode = g.Unicode;
+            if (unicode == 0 && group.Font.GlyphToUnicode.TryGetValue(g.GlyphId, out uint mapped))
+                unicode = mapped;
+
+            if (!group.UsedGlyphs.TryGetValue(g.GlyphId, out uint current))
+                group.UsedGlyphs[g.GlyphId] = unicode;
+            else if (current == 0 && unicode != 0)
+                group.UsedGlyphs[g.GlyphId] = unicode;
+        }
+    }
+
+    private int WriteFontObjects(FontGroup group)
+    {
+        byte[] subset = HarfBuzzNative.SubsetOnce(group.Source.Data, group.Source.FaceIndex, group.UsedGlyphs.Keys);
+        var subsetFont = TrueTypeFont.Parse(subset, 0);
+        // RETAIN_GIDS 保留 GID 数值但会把 numGlyphs 收缩到最大保留 GID + 1
+        int maxUsedGid = group.UsedGlyphs.Keys.Count > 0 ? group.UsedGlyphs.Keys.Max() : 0;
+        if (subsetFont.NumGlyphs <= maxUsedGid)
+            throw new ConversionException("子集字体未保留原始 GID 空间（RETAIN_GIDS 失效）。");
+        foreach (var (gid, unicode) in group.UsedGlyphs)
+        {
+            if (unicode != 0 && subsetFont.UnicodeToGlyph.TryGetValue(unicode, out ushort mapped) && mapped != gid)
+                throw new ConversionException("子集化后字形 GID 发生重编号，无法使用 Identity CIDToGIDMap。");
+        }
+
+        int fontFileId = AddObject(MakeStream(
+            "/Filter /FlateDecode /Length1 " + subset.Length.ToString(Inv),
+            Deflate(subset, _options.CompressionLevel)));
+
+        var f = group.Font;
+        string descriptor = string.Format(Inv,
+            "<< /Type /FontDescriptor /FontName /{0} /Flags 4 /FontBBox [{1} {2} {3} {4}] " +
+            "/ItalicAngle 0 /Ascent {5} /Descent {6} /CapHeight {7} /StemV 80 /FontFile2 {8} 0 R >>",
+            group.BaseFont,
+            f.XMin, f.YMin, f.XMax, f.YMax,
+            f.Ascent, f.Descent, f.Ascent,
+            fontFileId);
+        int descriptorId = AddObject(Encoding.Latin1.GetBytes(descriptor));
+
+        string widths = BuildWidthsArray(group);
+        string cidFont = string.Format(Inv,
+            "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{0} " +
+            "/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> " +
+            "/FontDescriptor {1} 0 R /DW 1000 /CIDToGIDMap /Identity /W {2} >>",
+            group.BaseFont, descriptorId, widths);
+        int cidFontId = AddObject(Encoding.Latin1.GetBytes(cidFont));
+
+        byte[] toUnicode = BuildToUnicodeCMap(group);
+        int toUnicodeId = AddObject(MakeStream("/Filter /FlateDecode",
+            Deflate(toUnicode, _options.CompressionLevel)));
+
+        string type0 = string.Format(Inv,
+            "<< /Type /Font /Subtype /Type0 /BaseFont /{0} /Encoding /Identity-H " +
+            "/DescendantFonts [{1} 0 R] /ToUnicode {2} 0 R >>",
+            group.BaseFont, cidFontId, toUnicodeId);
+        return AddObject(Encoding.Latin1.GetBytes(type0));
+    }
+
+    private static string BuildWidthsArray(FontGroup group)
+    {
+        ushort[] gids = group.UsedGlyphs.Keys.OrderBy(x => x).ToArray();
+        var sb = new StringBuilder("[");
+        int i = 0;
+        while (i < gids.Length)
+        {
+            int width = group.Font.GetWidthInThousandths(gids[i]);
+            int j = i + 1;
+            while (j < gids.Length && gids[j] == gids[j - 1] + 1 &&
+                   group.Font.GetWidthInThousandths(gids[j]) == width)
+                j++;
+
+            if (j - i == 1)
+                sb.Append(gids[i]).Append(" [").Append(width).Append("] ");
+            else
+                sb.Append(gids[i]).Append(' ').Append(gids[j - 1]).Append(' ').Append(width).Append(' ');
+            i = j;
+        }
+        return sb.Append(']').ToString();
+    }
+
+    private static byte[] BuildToUnicodeCMap(FontGroup group)
+    {
+        var entries = new List<(ushort Gid, uint Unicode)>();
+        foreach (ushort gid in group.UsedGlyphs.Keys.OrderBy(x => x))
+        {
+            if (gid == 0) continue;
+            uint unicode = group.UsedGlyphs[gid];
+            if (unicode == 0 && group.Font.GlyphToUnicode.TryGetValue(gid, out uint mapped))
+                unicode = mapped;
+            if (unicode == 0 || unicode > 0x10FFFF) continue;
+            entries.Add((gid, unicode));
+        }
+
+        var sb = new StringBuilder();
+        sb.Append("/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n");
+        sb.Append("/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n");
+        sb.Append("/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n");
+        sb.Append("1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n");
+
+        for (int offset = 0; offset < entries.Count; offset += 100)
+        {
+            int count = Math.Min(100, entries.Count - offset);
+            sb.Append(count.ToString(Inv)).Append(" beginbfchar\n");
+            for (int i = 0; i < count; i++)
+            {
+                var (gid, unicode) = entries[offset + i];
+                byte[] utf16 = Encoding.BigEndianUnicode.GetBytes(char.ConvertFromUtf32((int)unicode));
+                sb.Append('<').Append(gid.ToString("X4", Inv)).Append("> <")
+                  .Append(Convert.ToHexString(utf16)).Append(">\n");
+            }
+            sb.Append("endbfchar\n");
+        }
+        sb.Append("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n");
+        return Encoding.ASCII.GetBytes(sb.ToString());
+    }
+
+    private static void AppendText(StringBuilder content, FontGroup group, DrawTextCommand text)
+    {
+        if (text.Glyphs.Count == 0) return;
+        var f = group.Font;
+        double scale = 1000.0 / f.UnitsPerEm;
+
+        content.Append("BT\n/F").Append(group.ResourceId).Append(' ')
+            .Append(Fmt(text.FontSize)).Append(" Tf\n")
+            .Append(Fmt(text.Color.R / 255.0)).Append(' ')
+            .Append(Fmt(text.Color.G / 255.0)).Append(' ')
+            .Append(Fmt(text.Color.B / 255.0)).Append(" rg\n")
+            .Append("1 0 0 1 ").Append(Fmt(text.X)).Append(' ').Append(Fmt(text.BaselineY)).Append(" Tm\n[");
+
+        for (int i = 0; i < text.Glyphs.Count; i++)
+        {
+            var glyph = text.Glyphs[i];
+            if (i > 0) content.Append(' ');
+            content.Append('<').Append(glyph.GlyphId.ToString("X4", Inv)).Append('>');
+
+            if (i + 1 < text.Glyphs.Count)
+            {
+                // TJ 数值为左移量（1/1000 em）：期望前进 xAdvance，实际前进 hmtx 宽度
+                double actualAdvance = f.GetWidthInThousandths(glyph.GlyphId);
+                double expectedAdvance = glyph.XAdvance * scale;
+                double adjustment = actualAdvance - expectedAdvance;
+                if (Math.Abs(adjustment) >= 0.5)
+                    content.Append(' ').Append(Fmt(Math.Round(adjustment, 2)));
+            }
+        }
+        content.Append("] TJ\nET\n");
+    }
+
+    private static void AppendRectangle(StringBuilder content, DrawRectangleCommand rect)
+    {
+        content.Append("q\n");
+        if (rect.Fill is { } fill)
+            content.Append(Fmt(fill.R / 255.0)).Append(' ').Append(Fmt(fill.G / 255.0)).Append(' ')
+                .Append(Fmt(fill.B / 255.0)).Append(" rg\n");
+        if (rect.Stroke is { } stroke)
+            content.Append(Fmt(stroke.R / 255.0)).Append(' ').Append(Fmt(stroke.G / 255.0)).Append(' ')
+                .Append(Fmt(stroke.B / 255.0)).Append(" RG\n")
+                .Append(Fmt(rect.StrokeWidth)).Append(" w\n");
+
+        content.Append(Fmt(rect.X)).Append(' ').Append(Fmt(rect.Y)).Append(' ')
+            .Append(Fmt(rect.Width)).Append(' ').Append(Fmt(rect.Height)).Append(" re ")
+            .Append(rect.Fill is not null && rect.Stroke is not null ? "B" : rect.Fill is not null ? "f" : "S")
+            .Append("\nQ\n");
+    }
+
+    private static void AppendLine(StringBuilder content, DrawLineCommand line)
+    {
+        content.Append("q\n")
+            .Append(Fmt(line.Color.R / 255.0)).Append(' ').Append(Fmt(line.Color.G / 255.0)).Append(' ')
+            .Append(Fmt(line.Color.B / 255.0)).Append(" RG\n")
+            .Append(Fmt(line.StrokeWidth)).Append(" w\n")
+            .Append(Fmt(line.X1)).Append(' ').Append(Fmt(line.Y1)).Append(" m ")
+            .Append(Fmt(line.X2)).Append(' ').Append(Fmt(line.Y2)).Append(" l S\nQ\n");
+    }
+
+    private byte[] BuildInfoObject()
+    {
+        var sb = new StringBuilder("<< /Producer (Transtopdf)");
+        if (!string.IsNullOrWhiteSpace(_options.Title))
+            sb.Append(" /Title (").Append(EscapePdfString(_options.Title)).Append(')');
+        if (!string.IsNullOrWhiteSpace(_options.Author))
+            sb.Append(" /Author (").Append(EscapePdfString(_options.Author)).Append(')');
+        DateTimeOffset time = _options.CreationTime ?? DateTimeOffset.Now;
+        string stamp = time.ToString("yyyyMMddHHmmss", Inv);
+        string utcOffset = time.ToString("zzz", Inv).Replace(":", "'");
+        sb.Append(" /CreationDate (D:").Append(stamp).Append(utcOffset).Append("') >>");
+        return Encoding.Latin1.GetBytes(sb.ToString());
+    }
+
+    private static string EscapePdfString(string value)
+    {
+        var sb = new StringBuilder(value.Length);
+        foreach (char c in value)
+        {
+            if (c == '\\' || c == '(' || c == ')') sb.Append('\\').Append(c);
+            else if (c >= 32 && c <= 126) sb.Append(c);
+            else sb.Append('?');
+        }
+        return sb.ToString();
+    }
+
+    private byte[] Serialize(int infoId)
+    {
+        using var ms = new MemoryStream();
+        void WriteAscii(string s) => ms.Write(Encoding.Latin1.GetBytes(s));
+
+        WriteAscii("%PDF-1.7\n%\xE2\xE3\xCF\xD3\n");
+        var offsets = new long[_objects.Count + 1];
+        for (int i = 0; i < _objects.Count; i++)
+        {
+            offsets[i + 1] = ms.Position;
+            WriteAscii((i + 1).ToString(Inv) + " 0 obj\n");
+            ms.Write(_objects[i]);
+            WriteAscii("\nendobj\n");
+        }
+
+        long xrefOffset = ms.Position;
+        int size = _objects.Count + 1;
+        WriteAscii("xref\n0 " + size.ToString(Inv) + "\n");
+        WriteAscii("0000000000 65535 f \n");
+        for (int i = 1; i < size; i++)
+            WriteAscii(offsets[i].ToString("D10", Inv) + " 00000 n \n");
+        WriteAscii("trailer\n<< /Size " + size.ToString(Inv) + " /Root 1 0 R /Info " +
+                   infoId.ToString(Inv) + " 0 R >>\nstartxref\n" +
+                   xrefOffset.ToString(Inv) + "\n%%EOF\n");
+        return ms.ToArray();
+    }
+
+    private int AddObject(byte[] body)
+    {
+        _objects.Add(body);
+        return _objects.Count;
+    }
+
+    private static byte[] MakeStream(string dictEntries, byte[] payload)
+    {
+        string header = "<< " + dictEntries + " /Length " + payload.Length.ToString(Inv) + " >>\nstream\n";
+        return Concat(Encoding.Latin1.GetBytes(header), payload, Encoding.Latin1.GetBytes("\nendstream"));
+    }
+
+    private static byte[] Deflate(byte[] raw, CompressionLevel level)
+    {
+        using var ms = new MemoryStream();
+        using (var zlib = new ZLibStream(ms, level, leaveOpen: true))
+            zlib.Write(raw, 0, raw.Length);
+        return ms.ToArray();
+    }
+
+    private static byte[] Concat(params byte[][] parts)
+    {
+        int total = 0;
+        foreach (var p in parts) total += p.Length;
+        byte[] result = new byte[total];
+        int pos = 0;
+        foreach (var p in parts)
+        {
+            Buffer.BlockCopy(p, 0, result, pos, p.Length);
+            pos += p.Length;
+        }
+        return result;
+    }
+
+    private static string Fmt(double value)
+        => value.ToString("0.###", Inv);
+
+    private sealed class FontGroup
+    {
+        public required FontSource Source { get; init; }
+        public required TrueTypeFont Font { get; init; }
+        public required string BaseFont { get; init; }
+        public int ResourceId { get; set; }
+        public Dictionary<ushort, uint> UsedGlyphs { get; } = new();
+    }
+}

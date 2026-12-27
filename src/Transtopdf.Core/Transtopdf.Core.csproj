@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Transtopdf 公共文档模型、选项与异常。</Description>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+</Project>
