@@ -24,6 +24,7 @@ internal sealed class PdfWriter
 
     private readonly List<byte[]> _objects = new();
     private readonly Dictionary<string, FontGroup> _fontGroups = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, ImageGroup> _imageGroups = new(StringComparer.Ordinal);
     private readonly PdfWriterOptions _options;
 
     private PdfWriter(PdfWriterOptions options) => _options = options;
@@ -48,30 +49,48 @@ internal sealed class PdfWriter
         AddObject(Array.Empty<byte>());
         AddObject(Array.Empty<byte>());
 
-        // 阶段 A：收集字体组与已用字形，必须先于内容流生成（确定 /F 资源编号）
+        // 阶段 A：收集字体组、已用字形与图像组，必须先于内容流生成（确定 /F 与 /Im 资源编号）
         var pageFontKeys = new List<List<string>>(pages.Count);
+        var pageImageKeys = new List<List<string>>(pages.Count);
         foreach (var page in pages)
         {
-            var usedKeys = new List<string>();
-            var usedSet = new HashSet<string>(StringComparer.Ordinal);
+            var usedFonts = new List<string>();
+            var usedFontSet = new HashSet<string>(StringComparer.Ordinal);
+            var usedImages = new List<string>();
+            var usedImageSet = new HashSet<string>(StringComparer.Ordinal);
             foreach (var command in page.Commands)
             {
-                if (command is not DrawTextCommand text) continue;
-                var group = GetOrCreateFontGroup(text.Font);
-                if (usedSet.Add(group.Source.Key))
-                    usedKeys.Add(group.Source.Key);
-                CollectGlyphs(group, text.Glyphs);
+                if (command is DrawTextCommand text)
+                {
+                    var group = GetOrCreateFontGroup(text.Font);
+                    if (usedFontSet.Add(group.Source.Key))
+                        usedFonts.Add(group.Source.Key);
+                    CollectGlyphs(group, text.Glyphs);
+                }
+                else if (command is DrawImageCommand image)
+                {
+                    var group = GetOrCreateImageGroup(image.Image);
+                    if (usedImageSet.Add(group.Source.Key))
+                        usedImages.Add(group.Source.Key);
+                }
             }
-            pageFontKeys.Add(usedKeys);
+            pageFontKeys.Add(usedFonts);
+            pageImageKeys.Add(usedImages);
         }
 
-        // 阶段 B：写字体对象并分配每页资源编号
+        // 阶段 B：写字体与图像对象并分配每页资源编号
         var fontObjects = new Dictionary<string, int>(StringComparer.Ordinal);
-        int nextResourceId = 1;
+        int nextFontId = 1;
         foreach (var group in _fontGroups.Values)
         {
-            group.ResourceId = nextResourceId++;
+            group.ResourceId = nextFontId++;
             fontObjects[group.Source.Key] = WriteFontObjects(group);
+        }
+        int nextImageId = 1;
+        foreach (var group in _imageGroups.Values)
+        {
+            group.ResourceId = nextImageId++;
+            group.ObjectId = WriteImageObject(group);
         }
 
         // 阶段 C：生成内容流与页面对象
@@ -87,6 +106,9 @@ internal sealed class PdfWriter
                     case DrawTextCommand text:
                         AppendText(content, _fontGroups[text.Font.Key], text);
                         break;
+                    case DrawImageCommand image:
+                        AppendImage(content, _imageGroups[image.Image.Key], image);
+                        break;
                     case DrawRectangleCommand rect:
                         AppendRectangle(content, rect);
                         break;
@@ -101,15 +123,32 @@ internal sealed class PdfWriter
             byte[] contentBytes = Deflate(Encoding.Latin1.GetBytes(content.ToString()), _options.CompressionLevel);
             int contentId = AddObject(MakeStream("/Filter /FlateDecode", contentBytes));
 
-            var resources = new StringBuilder();
-            foreach (string key in pageFontKeys[p])
+            var resources = new StringBuilder("<< ");
+            if (pageFontKeys[p].Count > 0)
             {
-                var group = _fontGroups[key];
-                resources.Append("/F").Append(group.ResourceId).Append(' ')
-                    .Append(fontObjects[key]).Append(" 0 R ");
+                resources.Append("/Font << ");
+                foreach (string key in pageFontKeys[p])
+                {
+                    var group = _fontGroups[key];
+                    resources.Append("/F").Append(group.ResourceId).Append(' ')
+                        .Append(fontObjects[key]).Append(" 0 R ");
+                }
+                resources.Append(">> ");
             }
+            if (pageImageKeys[p].Count > 0)
+            {
+                resources.Append("/XObject << ");
+                foreach (string key in pageImageKeys[p])
+                {
+                    var group = _imageGroups[key];
+                    resources.Append("/Im").Append(group.ResourceId).Append(' ')
+                        .Append(group.ObjectId).Append(" 0 R ");
+                }
+                resources.Append(">> ");
+            }
+            resources.Append(">>");
             string pageDict = string.Format(Inv,
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {0} {1}] /Resources << /Font << {2}>> >> /Contents {3} 0 R >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {0} {1}] /Resources {2} /Contents {3} 0 R >>",
                 Fmt(page.Width), Fmt(page.Height), resources, contentId);
             pageIds.Add(AddObject(Encoding.Latin1.GetBytes(pageDict)));
         }
@@ -143,6 +182,72 @@ internal sealed class PdfWriter
         };
         _fontGroups[source.Key] = group;
         return group;
+    }
+
+    private ImageGroup GetOrCreateImageGroup(PdfImageSource source)
+    {
+        if (_imageGroups.TryGetValue(source.Key, out var existing))
+            return existing;
+        var group = new ImageGroup { Source = source };
+        _imageGroups[source.Key] = group;
+        return group;
+    }
+
+    private int WriteImageObject(ImageGroup group)
+    {
+        PdfImageSource src = group.Source;
+        if (src.Format == PdfImageFormat.Jpeg)
+        {
+            string colorSpace = src.ColorChannels switch
+            {
+                1 => "/DeviceGray",
+                4 => "/DeviceCMYK",
+                _ => "/DeviceRGB",
+            };
+            string header = string.Format(Inv,
+                "<< /Type /XObject /Subtype /Image /Width {0} /Height {1} /ColorSpace {2} " +
+                "/BitsPerComponent 8 /Filter /DCTDecode /Length {3} >>\nstream\n",
+                src.PixelWidth, src.PixelHeight, colorSpace, src.Data.Length);
+            return AddObject(Concat(Encoding.Latin1.GetBytes(header), src.Data,
+                Encoding.Latin1.GetBytes("\nendstream")));
+        }
+
+        PngImageReader.PngPdfData png = PngImageReader.Convert(src.Data);
+        string cs = png.PaletteHex is not null
+            ? "[/Indexed /DeviceRGB " + (png.PaletteHex.Length / 2 - 1).ToString(Inv) + " <" + png.PaletteHex + ">]"
+            : png.Channels == 1 ? "/DeviceGray" : "/DeviceRGB";
+
+        var sb = new StringBuilder();
+        sb.Append("<< /Type /XObject /Subtype /Image /Width ").Append(src.PixelWidth.ToString(Inv))
+          .Append(" /Height ").Append(src.PixelHeight.ToString(Inv))
+          .Append(" /ColorSpace ").Append(cs)
+          .Append(" /BitsPerComponent 8 /Filter /FlateDecode")
+          .Append(" /DecodeParms << /Predictor 15 /Colors ").Append(png.Channels.ToString(Inv))
+          .Append(" /BitsPerComponent 8 /Columns ").Append(src.PixelWidth.ToString(Inv)).Append(" >>");
+
+        byte[] main = Deflate(png.MainRaw, _options.CompressionLevel);
+        if (png.SMaskRaw is not null)
+        {
+            byte[] mask = Deflate(png.SMaskRaw, _options.CompressionLevel);
+            int maskId = AddObject(MakeStream(
+                "/Type /XObject /Subtype /Image /Width " + src.PixelWidth.ToString(Inv) +
+                " /Height " + src.PixelHeight.ToString(Inv) +
+                " /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode" +
+                " /DecodeParms << /Predictor 15 /Colors 1 /BitsPerComponent 8 /Columns " +
+                src.PixelWidth.ToString(Inv) + " >>",
+                mask));
+            sb.Append(" /SMask ").Append(maskId.ToString(Inv)).Append(" 0 R");
+        }
+        sb.Append(" /Length ").Append(main.Length.ToString(Inv)).Append(" >>\nstream\n");
+        return AddObject(Concat(Encoding.Latin1.GetBytes(sb.ToString()), main,
+            Encoding.Latin1.GetBytes("\nendstream")));
+    }
+
+    private static void AppendImage(StringBuilder content, ImageGroup group, DrawImageCommand image)
+    {
+        content.Append("q\n").Append(Fmt(image.Width)).Append(" 0 0 ").Append(Fmt(image.Height))
+            .Append(' ').Append(Fmt(image.X)).Append(' ').Append(Fmt(image.Y)).Append(" cm\n")
+            .Append("/Im").Append(group.ResourceId.ToString(Inv)).Append(" Do\nQ\n");
     }
 
     private static void CollectGlyphs(FontGroup group, IReadOnlyList<ShapedGlyph> glyphs)
@@ -425,5 +530,12 @@ internal sealed class PdfWriter
         public required string BaseFont { get; init; }
         public int ResourceId { get; set; }
         public Dictionary<ushort, uint> UsedGlyphs { get; } = new();
+    }
+
+    private sealed class ImageGroup
+    {
+        public required PdfImageSource Source { get; init; }
+        public int ResourceId { get; set; }
+        public int ObjectId { get; set; }
     }
 }

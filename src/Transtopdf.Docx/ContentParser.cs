@@ -7,36 +7,40 @@ namespace Transtopdf.Docx;
 
 internal static partial class DocxParser
 {
-    internal static List<BlockNode> ParseBlocks(XElement container, double defaultTabStop = 36)
+    internal static List<BlockNode> ParseBlocks(
+        XElement container,
+        double defaultTabStop = 36,
+        Func<string, PdfImageSource?>? resolveImage = null)
     {
         var blocks = new List<BlockNode>();
         foreach (var child in container.Elements())
         {
             if (child.Name == W + "p")
-                blocks.Add(ParseParagraph(child, defaultTabStop));
+                blocks.Add(ParseParagraph(child, defaultTabStop, resolveImage));
             else if (child.Name == W + "tbl")
-                blocks.Add(ParseTable(child, defaultTabStop));
+                blocks.Add(ParseTable(child, defaultTabStop, resolveImage));
             else if (child.Name == W + "sdt")
             {
                 var content = child.Element(W + "sdtContent");
                 if (content is not null)
-                    blocks.AddRange(ParseBlocks(content, defaultTabStop));
+                    blocks.AddRange(ParseBlocks(content, defaultTabStop, resolveImage));
             }
             else if (child.Name == MC + "AlternateContent")
             {
                 var chosen = child.Element(MC + "Choice") ?? child.Element(MC + "Fallback");
                 if (chosen is not null)
-                    blocks.AddRange(ParseBlocks(chosen, defaultTabStop));
+                    blocks.AddRange(ParseBlocks(chosen, defaultTabStop, resolveImage));
             }
             else if (child.Name == W + "customXml")
             {
-                blocks.AddRange(ParseBlocks(child, defaultTabStop));
+                blocks.AddRange(ParseBlocks(child, defaultTabStop, resolveImage));
             }
         }
         return blocks;
     }
 
-    private static ParagraphNode ParseParagraph(XElement p, double defaultTabStop)
+    private static ParagraphNode ParseParagraph(XElement p, double defaultTabStop,
+        Func<string, PdfImageSource?>? resolveImage)
     {
         var props = new ParagraphProperties { DefaultTabStop = defaultTabStop };
         var pPr = p.Element(W + "pPr");
@@ -44,7 +48,7 @@ internal static partial class DocxParser
 
         var inlines = new List<InlineNode>();
         var fieldStack = new Stack<FieldState>();
-        ReadInlineChildren(p, props, inlines, fieldStack, defaultTabStop);
+        ReadInlineChildren(p, props, inlines, fieldStack, defaultTabStop, resolveImage);
         return new ParagraphNode(props, inlines);
     }
 
@@ -60,7 +64,8 @@ internal static partial class DocxParser
         ParagraphProperties paragraphProperties,
         List<InlineNode> output,
         Stack<FieldState> fieldStack,
-        double defaultTabStop)
+        double defaultTabStop,
+        Func<string, PdfImageSource?>? resolveImage)
     {
         foreach (var child in container.Elements())
         {
@@ -73,7 +78,7 @@ internal static partial class DocxParser
             if (child.Name == W + "del" || child.Name == W + "moveFrom") continue;
             if (child.Name == W + "ins" || child.Name == W + "moveTo")
             {
-                ReadInlineChildren(child, paragraphProperties, output, fieldStack, defaultTabStop);
+                ReadInlineChildren(child, paragraphProperties, output, fieldStack, defaultTabStop, resolveImage);
                 continue;
             }
 
@@ -105,7 +110,7 @@ internal static partial class DocxParser
                 string instr = Attr(child, "instr") ?? "";
                 var cached = new List<InlineNode>();
                 var nested = new Stack<FieldState>();
-                ReadInlineChildren(child, paragraphProperties, cached, nested, defaultTabStop);
+                ReadInlineChildren(child, paragraphProperties, cached, nested, defaultTabStop, resolveImage);
                 AppendInline(output, fieldStack, new FieldNode(instr.Trim(), cached));
                 continue;
             }
@@ -114,7 +119,7 @@ internal static partial class DocxParser
             {
                 var content = child.Element(W + "sdtContent");
                 if (content is not null)
-                    ReadInlineChildren(content, paragraphProperties, output, fieldStack, defaultTabStop);
+                    ReadInlineChildren(content, paragraphProperties, output, fieldStack, defaultTabStop, resolveImage);
                 continue;
             }
 
@@ -123,19 +128,19 @@ internal static partial class DocxParser
                 // 硬事实：只能取一份，优先 mc:Choice
                 var chosen = child.Element(MC + "Choice") ?? child.Element(MC + "Fallback");
                 if (chosen is not null)
-                    ReadInlineChildren(chosen, paragraphProperties, output, fieldStack, defaultTabStop);
+                    ReadInlineChildren(chosen, paragraphProperties, output, fieldStack, defaultTabStop, resolveImage);
                 continue;
             }
 
             if (child.Name == W + "hyperlink" || child.Name == W + "smartTag" || child.Name == W + "customXml")
             {
-                ReadInlineChildren(child, paragraphProperties, output, fieldStack, defaultTabStop);
+                ReadInlineChildren(child, paragraphProperties, output, fieldStack, defaultTabStop, resolveImage);
                 continue;
             }
 
             if (child.Name == W + "r")
             {
-                foreach (var inline in ParseRun(child))
+                foreach (var inline in ParseRun(child, resolveImage))
                     AppendInline(output, fieldStack, inline);
                 continue;
             }
@@ -153,7 +158,7 @@ internal static partial class DocxParser
             fieldStack.Peek().Cached.Add(node);
     }
 
-    private static List<InlineNode> ParseRun(XElement r)
+    private static List<InlineNode> ParseRun(XElement r, Func<string, PdfImageSource?>? resolveImage)
     {
         var props = new RunProperties();
         var rPr = r.Element(W + "rPr");
@@ -177,19 +182,111 @@ internal static partial class DocxParser
                 result.Add(new RunNode(props, "\u00AD"));
             else if (child.Name == W + "sym" || child.Name == W + "footnoteReference" || child.Name == W + "endnoteReference")
                 continue; // 二期：符号与脚注尾注
-            else if (child.Name == W + "drawing" || child.Name == W + "pict" || child.Name == W + "object")
-                result.Add(new UnsupportedObjectNode(child.Name.LocalName));
+            else if (child.Name == W + "drawing")
+                result.AddRange(ParseDrawing(child, resolveImage));
+            else if (child.Name == W + "pict")
+                result.AddRange(ParseVmlPict(child, resolveImage));
+            else if (child.Name == W + "object")
+                result.Add(new UnsupportedObjectNode("object"));
             else if (child.Name == MC + "AlternateContent")
             {
                 var chosen = child.Element(MC + "Choice") ?? child.Element(MC + "Fallback");
                 if (chosen is not null)
-                    result.AddRange(ParseRun(chosen));
+                    result.AddRange(ParseRun(chosen, resolveImage));
             }
         }
         return result;
     }
 
-    private static TableNode ParseTable(XElement tbl, double defaultTabStop)
+    private static List<InlineNode> ParseDrawing(XElement drawing, Func<string, PdfImageSource?>? resolveImage)
+    {
+        var result = new List<InlineNode>();
+        foreach (var container in drawing.Elements())
+        {
+            if (container.Name != WP + "inline" && container.Name != WP + "anchor") continue;
+            bool isFloating = container.Name == WP + "anchor";
+            double w = EmuToPt(Attr(container.Element(WP + "extent"), "cx"));
+            double h = EmuToPt(Attr(container.Element(WP + "extent"), "cy"));
+
+            var blip = container.Descendants(A + "blip").FirstOrDefault();
+            string? rId = blip is null ? null : Attr(blip, R + "embed") ?? Attr(blip, R + "link");
+            PdfImageSource? image = resolveImage is null ? null : resolveImage(rId ?? "");
+            if (image is null)
+            {
+                result.Add(new UnsupportedObjectNode(isFloating ? "anchor" : "drawing"));
+                continue;
+            }
+
+            if (w <= 0 || h <= 0)
+            {
+                double ratio = (double)image.PixelWidth / Math.Max(1, image.PixelHeight);
+                h = 144;
+                w = h * ratio;
+            }
+            result.Add(new ImageNode(image, w, h, isFloating));
+        }
+        if (result.Count == 0)
+            result.Add(new UnsupportedObjectNode("drawing"));
+        return result;
+    }
+
+    private static List<InlineNode> ParseVmlPict(XElement pict, Func<string, PdfImageSource?>? resolveImage)
+    {
+        var shape = pict.Descendants(V + "shape").FirstOrDefault();
+        var imagedata = shape?.Element(V + "imagedata") ?? pict.Descendants(V + "imagedata").FirstOrDefault();
+        string? rId = imagedata is null ? null : Attr(imagedata, R + "id");
+        PdfImageSource? image = resolveImage is null ? null : resolveImage(rId ?? "");
+        if (image is null)
+            return new List<InlineNode> { new UnsupportedObjectNode("pict") };
+
+        string? style = Attr(shape, "style");
+        double w = ParseVmlStyleLength(style, "width");
+        double h = ParseVmlStyleLength(style, "height");
+        if (w <= 0 && double.TryParse(Attr(shape, "w"), NumberStyles.Float, Inv, out double sw)) w = ParseVmlUnit(Attr(shape, "w") ?? "", sw);
+        if (h <= 0 && double.TryParse(Attr(shape, "h"), NumberStyles.Float, Inv, out double sh)) h = ParseVmlUnit(Attr(shape, "h") ?? "", sh);
+        if (w <= 0 || h <= 0)
+        {
+            double ratio = (double)image.PixelWidth / Math.Max(1, image.PixelHeight);
+            if (h <= 0) h = 144;
+            if (w <= 0) w = h * ratio;
+        }
+        return new List<InlineNode> { new ImageNode(image, w, h, IsFloating: false) };
+    }
+
+    private static double EmuToPt(string? emu)
+        => double.TryParse(emu, NumberStyles.Float, Inv, out double v) ? v / 12700.0 : 0;
+
+    private static double ParseVmlStyleLength(string? style, string key)
+    {
+        if (string.IsNullOrWhiteSpace(style)) return 0;
+        foreach (string part in style.Split(';', StringSplitOptions.RemoveEmptyEntries))
+        {
+            int colon = part.IndexOf(':');
+            if (colon < 0) continue;
+            if (!string.Equals(part[..colon].Trim(), key, StringComparison.OrdinalIgnoreCase)) continue;
+            string value = part[(colon + 1)..].Trim();
+            if (!double.TryParse(value, NumberStyles.Float, Inv, out double number)) continue;
+            return ParseVmlUnit(value, number);
+        }
+        return 0;
+    }
+
+    private static double ParseVmlUnit(string raw, double value)
+    {
+        string unit = new string(raw.Where(char.IsLetter).ToArray()).ToLowerInvariant();
+        return unit switch
+        {
+            "in" => value * 72.0,
+            "cm" => value * 72.0 / 2.54,
+            "mm" => value * 72.0 / 25.4,
+            "px" => value * 0.75,
+            "pc" => value * 12.0,
+            _ => value, // pt 或无单位
+        };
+    }
+
+    private static TableNode ParseTable(XElement tbl, double defaultTabStop,
+        Func<string, PdfImageSource?>? resolveImage)
     {
         var props = new TableProperties();
         var tblPr = tbl.Element(W + "tblPr");
@@ -230,13 +327,14 @@ internal static partial class DocxParser
                 }
             }
             foreach (var tc in tr.Elements(W + "tc"))
-                row.Cells.Add(ParseTableCell(tc, defaultTabStop));
+                row.Cells.Add(ParseTableCell(tc, defaultTabStop, resolveImage));
             rows.Add(row);
         }
         return new TableNode(props, rows);
     }
 
-    private static TableCellNode ParseTableCell(XElement tc, double defaultTabStop)
+    private static TableCellNode ParseTableCell(XElement tc, double defaultTabStop,
+        Func<string, PdfImageSource?>? resolveImage)
     {
         var cell = new TableCellNode();
         var tcPr = tc.Element(W + "tcPr");
@@ -266,7 +364,7 @@ internal static partial class DocxParser
                 if (Attr(mar.Element(W + "bottom"), "w") is { } b) cell.MarginBottom = TwipsToPt(b);
             }
         }
-        cell.Blocks = ParseBlocks(tc, defaultTabStop);
+        cell.Blocks = ParseBlocks(tc, defaultTabStop, resolveImage);
         return cell;
     }
 

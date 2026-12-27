@@ -55,6 +55,9 @@ internal sealed record BreakNode(RunProperties Properties, bool PageBreak) : Inl
 
 internal sealed record FieldNode(string Instruction, List<InlineNode> CachedResult) : InlineNode;
 
+/// <summary>可直接嵌入 PDF 的内联插图；Width/Height 已换算为 PDF point。</summary>
+internal sealed record ImageNode(PdfImageSource Image, double Width, double Height, bool IsFloating) : InlineNode;
+
 /// <summary>不受支持的图形/对象占位标记，按 ConversionOptions.ImageFallback 处理。</summary>
 internal sealed record UnsupportedObjectNode(string Kind) : InlineNode;
 

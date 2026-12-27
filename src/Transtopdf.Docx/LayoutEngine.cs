@@ -131,6 +131,9 @@ internal sealed partial class LayoutEngine
         public bool IsLineBreak;
         public bool IsPageBreak;
         public UnsupportedObjectNode? Unsupported;
+        public PdfImageSource? Image;
+        public double ImageHeight;
+        public bool IsFloatingImage;
     }
 
     private sealed class LayoutLine
@@ -139,6 +142,7 @@ internal sealed partial class LayoutEngine
         public double Width;
         public double Height;
         public double MaxFontSize;
+        public bool HasImage;
         public bool IsParagraphEnd;
         public bool PageBreakAfter;
     }
@@ -181,6 +185,16 @@ internal sealed partial class LayoutEngine
                 else
                     foreach (var child in field.CachedResult)
                         ExpandInline(child, paragraph, pieces);
+                break;
+            case ImageNode image:
+                pieces.Add(new AtomicPiece
+                {
+                    Run = paragraph.DefaultRun,
+                    Width = image.Width,
+                    Image = image.Image,
+                    ImageHeight = image.Height,
+                    IsFloatingImage = image.IsFloating,
+                });
                 break;
             case UnsupportedObjectNode unsupported:
                 HandleUnsupported(unsupported, pieces, paragraph.DefaultRun);
@@ -265,7 +279,8 @@ internal sealed partial class LayoutEngine
     private static bool IsWordChar(char c)
         => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
 
-    private List<LayoutLine> SplitLines(List<AtomicPiece> pieces, ResolvedParagraph paragraph, double availableWidth)
+    private List<LayoutLine> SplitLines(List<AtomicPiece> pieces, ResolvedParagraph paragraph,
+        double availableWidth, double maxImageHeight = 700)
     {
         var lines = new List<LayoutLine>();
         var current = new LayoutLine();
@@ -311,6 +326,24 @@ internal sealed partial class LayoutEngine
                 continue;
 
             double pieceWidth = piece.IsTab ? Math.Max(0, NextTabStop(x, paragraph) - x) : piece.Width;
+            if (piece.Image is not null)
+            {
+                double maxW = Math.Max(10, availableWidth);
+                if (pieceWidth > maxW)
+                {
+                    double ratio = maxW / pieceWidth;
+                    piece.Width *= ratio;
+                    piece.ImageHeight *= ratio;
+                    pieceWidth = piece.Width;
+                }
+                if (piece.ImageHeight > maxImageHeight)
+                {
+                    double ratio = maxImageHeight / piece.ImageHeight;
+                    piece.Width *= ratio;
+                    piece.ImageHeight *= ratio;
+                    pieceWidth = piece.Width;
+                }
+            }
             if (!piece.IsSpace && x + pieceWidth > limit && current.Items.Count > 0)
             {
                 Flush();
@@ -330,8 +363,12 @@ internal sealed partial class LayoutEngine
                 x += pieceWidth;
             }
 
-            lineHeight = Math.Max(lineHeight, piece.Run.FontSize * 1.2 * paragraph.LineSpacing);
+            double pieceHeight = piece.ImageHeight > 0
+                ? piece.ImageHeight
+                : piece.Run.FontSize * 1.2 * paragraph.LineSpacing;
+            lineHeight = Math.Max(lineHeight, pieceHeight);
             maxFontSize = Math.Max(maxFontSize, piece.Run.FontSize);
+            current.HasImage |= piece.Image is not null;
         }
 
         if (current.Items.Count > 0)
@@ -371,7 +408,8 @@ internal sealed partial class LayoutEngine
         double avail = Math.Max(20, contentWidth - leftIndent - resolved.RightIndent);
 
         var pieces = ExpandInlines(paragraph.Inlines, resolved, prefix);
-        var lines = SplitLines(pieces, resolved, avail);
+        double maxImageHeight = Math.Max(40, section.PageHeight - section.MarginTop - section.MarginBottom);
+        var lines = SplitLines(pieces, resolved, avail, maxImageHeight);
 
         double totalHeight = lines.Sum(l => l.Height) + resolved.SpaceBefore + resolved.SpaceAfter;
         if (allowPageBreak && resolved.PageBreakBefore && topY > section.MarginTop + 0.1)
@@ -429,7 +467,9 @@ internal sealed partial class LayoutEngine
     private void DrawLine(LayoutLine line, double startX, double topY, double lineHeight)
     {
         PageBuilder page = CurrentPage;
-        double baselineTop = topY + line.MaxFontSize * 0.82;
+        double baselineTop = line.HasImage
+            ? topY + (line.Height + line.MaxFontSize * 0.8) / 2
+            : topY + line.MaxFontSize * 0.82;
         double baselinePdfY = page.Height - baselineTop;
 
         // 合并同一行内字体/字号/颜色/装饰一致且位置连续的片段，避免逐字 BT/ET 导致文本抽取断行
@@ -475,6 +515,17 @@ internal sealed partial class LayoutEngine
             }
             double x = startX + relativeX;
             FontSource font = GetFont(piece.Run);
+
+            if (piece.Image is not null)
+            {
+                Flush();
+                if (piece.IsFloatingImage)
+                    _warnings.Add("浮动图片已降级为行内排版。");
+                page.Commands.Add(new DrawImageCommand(
+                    x, page.Height - (topY + piece.ImageHeight),
+                    piece.Width, piece.ImageHeight, piece.Image));
+                continue;
+            }
 
             if (piece.Unsupported is not null)
             {

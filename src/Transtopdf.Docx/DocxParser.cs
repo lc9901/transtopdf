@@ -18,6 +18,8 @@ internal static partial class DocxParser
     internal static readonly XNamespace MC = "http://schemas.openxmlformats.org/markup-compatibility/2006";
     internal static readonly XNamespace WP = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
     internal static readonly XNamespace A = "http://schemas.openxmlformats.org/drawingml/2006/main";
+    internal static readonly XNamespace PIC = "http://schemas.openxmlformats.org/drawingml/2006/picture";
+    internal static readonly XNamespace V = "urn:schemas-microsoft-com:vml";
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
     public static DocumentModel Parse(Stream docx, ConversionOptions options)
@@ -42,16 +44,19 @@ internal static partial class DocxParser
         bool evenAndOdd = settings?.Element(W + "evenAndOddHeaders") is not null;
         double defaultTabStop = TwipsToPt(Attr(settings?.Element(W + "defaultTabStop"), "val") ?? "720");
 
+        var imageResolver = CreateImageResolver(mainPart, options);
         var headerFooters = new Dictionary<string, HeaderFooterModel>(StringComparer.Ordinal);
         foreach (var part in mainPart.HeaderParts)
             headerFooters[mainPart.GetIdOfPart(part)] = new HeaderFooterModel
             {
-                Blocks = ParseBlocks(LoadPart(part)?.Root ?? throw new ConversionException("页眉部件为空。"))
+                Blocks = ParseBlocks(LoadPart(part)?.Root ?? throw new ConversionException("页眉部件为空。"),
+                    defaultTabStop, CreateImageResolver(part, options))
             };
         foreach (var part in mainPart.FooterParts)
             headerFooters[mainPart.GetIdOfPart(part)] = new HeaderFooterModel
             {
-                Blocks = ParseBlocks(LoadPart(part)?.Root ?? throw new ConversionException("页脚部件为空。"))
+                Blocks = ParseBlocks(LoadPart(part)?.Root ?? throw new ConversionException("页脚部件为空。"),
+                    defaultTabStop, CreateImageResolver(part, options))
             };
 
         var documentRoot = LoadPart(mainPart)?.Root
@@ -59,7 +64,7 @@ internal static partial class DocxParser
         var body = documentRoot.Element(W + "body")
             ?? throw new ConversionException("DOCX 缺少 w:body 元素。");
 
-        var sections = ParseBodySections(body, defaultTabStop);
+        var sections = ParseBodySections(body, defaultTabStop, imageResolver);
         return new DocumentModel
         {
             Sections = sections,
@@ -72,8 +77,10 @@ internal static partial class DocxParser
     }
 
     private static byte[] ReadBounded(Stream input, ConversionOptions options)
+        => ReadBounded(input, Math.Max(1024, options.MaxTotalUncompressedBytes));
+
+    private static byte[] ReadBounded(Stream input, long maxBytes)
     {
-        long maxTotal = Math.Max(1024, options.MaxTotalUncompressedBytes);
         using var ms = new MemoryStream();
         byte[] buffer = new byte[81920];
         long total = 0;
@@ -81,11 +88,42 @@ internal static partial class DocxParser
         while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
         {
             total += read;
-            if (total > maxTotal)
-                throw new ConversionException("DOCX 文件超过允许的最大体积上限。");
+            if (total > maxBytes)
+                throw new ConversionException("DOCX 内容超过允许的最大体积上限。");
             ms.Write(buffer, 0, read);
         }
         return ms.ToArray();
+    }
+
+    /// <summary>按当前 part 的 rId 关系解析内嵌图片字节；不支持的格式返回 null。</summary>
+    private static Func<string, PdfImageSource?> CreateImageResolver(OpenXmlPart part, ConversionOptions options)
+    {
+        var cache = new Dictionary<string, PdfImageSource?>(StringComparer.Ordinal);
+        long maxBytes = Math.Max(1024, Math.Min(options.MaxUncompressedEntryBytes, options.MaxTotalUncompressedBytes));
+
+        return rId =>
+        {
+            if (string.IsNullOrEmpty(rId)) return null;
+            if (cache.TryGetValue(rId, out var cached)) return cached;
+
+            PdfImageSource? result = null;
+            var pair = part.Parts.FirstOrDefault(x => x.RelationshipId == rId);
+            if (pair.OpenXmlPart is ImagePart imagePart)
+            {
+                try
+                {
+                    using var stream = imagePart.GetStream(FileMode.Open, FileAccess.Read);
+                    result = PdfImageSource.TryCreate(ReadBounded(stream, maxBytes));
+                }
+                catch (ConversionException) { throw; }
+                catch (Exception ex)
+                {
+                    throw new ConversionException("读取文档插图失败。", ex);
+                }
+            }
+            cache[rId] = result;
+            return result;
+        };
     }
 
     private static void ValidateZip(byte[] data, ConversionOptions options)
@@ -131,7 +169,8 @@ internal static partial class DocxParser
         return XDocument.Load(reader);
     }
 
-    private static List<SectionModel> ParseBodySections(XElement body, double defaultTabStop)
+    private static List<SectionModel> ParseBodySections(XElement body, double defaultTabStop,
+        Func<string, PdfImageSource?>? resolveImage)
     {
         var sections = new List<SectionModel>();
         var current = new SectionModel();
@@ -140,7 +179,7 @@ internal static partial class DocxParser
         {
             if (child.Name == W + "p")
             {
-                current.Blocks.Add(ParseParagraph(child, defaultTabStop));
+                current.Blocks.Add(ParseParagraph(child, defaultTabStop, resolveImage));
                 var sectPr = child.Element(W + "pPr")?.Element(W + "sectPr");
                 if (sectPr is not null)
                 {
@@ -151,14 +190,14 @@ internal static partial class DocxParser
             }
             else if (child.Name == W + "tbl")
             {
-                current.Blocks.Add(ParseTable(child, defaultTabStop));
+                current.Blocks.Add(ParseTable(child, defaultTabStop, resolveImage));
             }
             else if (child.Name == W + "sdt")
             {
                 var content = child.Element(W + "sdtContent");
                 if (content is not null)
                 {
-                    foreach (var block in ParseBlocks(content, defaultTabStop))
+                    foreach (var block in ParseBlocks(content, defaultTabStop, resolveImage))
                         current.Blocks.Add(block);
                 }
             }

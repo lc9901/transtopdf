@@ -96,6 +96,111 @@ public sealed record DrawLineCommand(
     PdfColor Color,
     double StrokeWidth) : DrawCommand;
 
+/// <summary>可直接嵌入 PDF 的位图格式。</summary>
+public enum PdfImageFormat
+{
+    Jpeg = 0,
+    Png = 1,
+}
+
+/// <summary>
+/// 图像字节源。Data 为原始 JPEG 或 PNG 文件字节；写入器直接嵌入，不重编码。
+/// 通过 TryCreate 校验魔数与图像头，无法直接嵌入的格式返回 null。
+/// </summary>
+public sealed class PdfImageSource
+{
+    private readonly string _key;
+
+    public PdfImageFormat Format { get; }
+    public byte[] Data { get; }
+    public int PixelWidth { get; }
+    public int PixelHeight { get; }
+    /// <summary>颜色通道数：JPEG 为 1/3/4；PNG 为不含 alpha 的主通道数（1 或 3）。</summary>
+    public int ColorChannels { get; }
+    public string Key => _key;
+
+    private PdfImageSource(PdfImageFormat format, byte[] data, int pixelWidth, int pixelHeight, int colorChannels)
+    {
+        Format = format;
+        Data = data;
+        PixelWidth = pixelWidth;
+        PixelHeight = pixelHeight;
+        ColorChannels = colorChannels;
+        _key = Convert.ToHexString(SHA256.HashData(data).AsSpan(0, 12));
+    }
+
+    /// <summary>根据文件魔数识别 JPEG / PNG 并校验基本头；不支持的图象返回 null。</summary>
+    public static PdfImageSource? TryCreate(byte[] data)
+    {
+        if (data is null || data.Length < 24) return null;
+        if (data.AsSpan(0, 8).SequenceEqual(PngSignature))
+            return TryCreatePng(data);
+        if (data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF)
+            return TryCreateJpeg(data);
+        return null;
+    }
+
+    private static readonly byte[] PngSignature = { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A };
+
+    private static PdfImageSource? TryCreatePng(byte[] data)
+    {
+        // IHDR 固定位于 8..33：长度(4) + "IHDR"(4) + 宽(4) + 高(4) + bpc(1) + colorType(1) + ...
+        if (data.Length < 33) return null;
+        if (data[12] != 'I' || data[13] != 'H' || data[14] != 'D' || data[15] != 'R') return null;
+        int width = ReadInt32BE(data, 16);
+        int height = ReadInt32BE(data, 20);
+        int bitDepth = data[24];
+        int colorType = data[25];
+        int interlace = data[28];
+        if (width <= 0 || height <= 0) return null;
+        if (bitDepth != 8 || interlace != 0) return null;
+        if (colorType is not (0 or 2 or 3 or 4 or 6)) return null;
+        int channels = colorType is 2 or 6 ? 3 : 1;
+        return new PdfImageSource(PdfImageFormat.Png, data, width, height, channels);
+    }
+
+    private static PdfImageSource? TryCreateJpeg(byte[] data)
+    {
+        // 扫描 SOF0..SOF3 / SOF5..SOF7 / SOF9..SOF11 / SOF13..SOF15 获取宽高
+        int pos = 2;
+        while (pos + 9 < data.Length)
+        {
+            if (data[pos] != 0xFF) return null;
+            while (pos < data.Length && data[pos] == 0xFF) pos++;
+            if (pos >= data.Length) return null;
+            byte marker = data[pos++];
+            if (marker == 0xD9 || marker == 0xDA) break; // EOI / SOS
+            if (marker == 0x01 || (marker >= 0xD0 && marker <= 0xD8)) continue;
+            if (pos + 2 > data.Length) return null;
+            int length = (data[pos] << 8) | data[pos + 1];
+            if (length < 2 || pos + length > data.Length) return null;
+            bool isSof = marker is >= 0xC0 and <= 0xCF &&
+                marker is not (0xC4 or 0xC8 or 0xCC);
+            if (isSof && length >= 7)
+            {
+                int height = (data[pos + 3] << 8) | data[pos + 4];
+                int width = (data[pos + 5] << 8) | data[pos + 6];
+                int components = data[pos + 7];
+                if (width <= 0 || height <= 0 || components is not (1 or 3 or 4)) return null;
+                return new PdfImageSource(PdfImageFormat.Jpeg, data, width, height, components);
+            }
+            pos += length;
+        }
+        return null;
+    }
+
+    private static int ReadInt32BE(byte[] data, int offset)
+        => (data[offset] << 24) | (data[offset + 1] << 16) | (data[offset + 2] << 8) | data[offset + 3];
+}
+
+/// <summary>按左下角原点坐标系放置一张位图。</summary>
+public sealed record DrawImageCommand(
+    double X,
+    double Y,
+    double Width,
+    double Height,
+    PdfImageSource Image) : DrawCommand;
+
 /// <summary>单页绘制指令集合。</summary>
 public sealed record PdfPage(
     double Width,

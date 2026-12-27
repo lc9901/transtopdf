@@ -5,15 +5,16 @@
 | 阶段 | 状态 | 说明 |
 |---|---|---|
 | 阶段 0：规则与工程底座 | **已完成** | `.ai/` 规则、同步脚本、README、`doc/` 三份文档、`src/` 六项目骨架齐备；`SourceLink 8.0.0` 下 6 项目 `dotnet build -c Release` 全部成功（2 条无 Git 仓库警告属预期） |
-| 阶段 1：DOCX → PDF 可用 | **进行中** | 1.1 字体裁剪 PDF 写入器闭环 + 1.2 OOXML 解析、样式继承、布局引擎与 `DocxConverter` 门面已完成，12/12 测试通过；下一步 1.3 图片嵌入与链接注释 |
+| 阶段 1：DOCX → PDF 可用 | **进行中** | 1.1 字体裁剪写入器 + 1.2 OOXML 解析与布局引擎 + 1.3 图片嵌入（JPEG 透传、PNG //FlateDecode + /SMask、DrawingML 与 VML）已完成，18/18 测试通过；下一步 1.4 超链接/书签注释、真实样本视觉回归 |
 | 阶段 2：PPTX → PDF | 未开始 | DOCX 达基线后启动 |
 | 阶段 3：XLSX → PDF | 未开始 | DOCX 达基线后启动 |
 
 ## 下一步
 
-1. 阶段 1.3：图片嵌入（`DrawImageCommand` + PDF Image XObject，JPEG `/DCTDecode` 透传、PNG `/FlateDecode` + `/SMask`）、超链接与书签 PDF 注释、`mc:AlternateContent` 实测样本、S1–S6 真实样本视觉回归。
-2. 阶段 1.4：表格跨页拆分单元格内容、浮动图片环绕、文本框递归、分栏、脚注尾注；CFF/OTF 子集化（当前仅 TrueType TTF/TTC，遇 CFF 明确报错）。
-3. 中文字体来源按 D8：宿主系统字体 + `ConversionOptions.FontDirectories`；开源 CJK 附属包待定。
+1. 阶段 1.4：超链接与书签 PDF 注释（`/Annots` `/Subtype /Link` + 内部目标）、`mc:AlternateContent` 实测样本、S1–S6 真实样本视觉回归；图片 `a:srcRect` 裁剪与浮动定位（`wp:anchor` 当前降级为行内并记告警）。
+2. 阶段 1.5：表格跨页拆分单元格内容、文本框递归、分栏、脚注尾注；CFF/OTF 子集化（当前仅 TrueType TTF/TTC，遇 CFF 明确报错）。
+3. 图片可选格式（BMP/GIF/TIFF/WEBP）与 EMF/WMF：当前统一走 `ImageFallbackPolicy`，后续可接 SkiaSharp 解码附属包。
+4. 中文字体来源按 D8：宿主系统字体 + `ConversionOptions.FontDirectories`；开源 CJK 附属包待定。
 
 ## 变更记录
 
@@ -27,6 +28,7 @@
 - 2026-12-27：用户授权助手自行执行编译与测试；修正 `TrueTypeFont.cs` 两处编译错误（IReadOnlyDictionary 参数、ulong/int 比较），并修正 `RETAIN_GIDS` 断言语义（保留 GID 数值不变，numGlyphs 收缩至 maxGid+1，而非保持原 numGlyphs）。`dotnet build -c Release` 6 项目成功，`dotnet test -c Release` 4/4 通过。
 - 2026-12-27：初始化 Git 并提交 `47d8f43`（阶段 0 + 1.1，29 文件），配置 `.gitattributes` 与规则同步产物排除。
 - 2026-12-27：阶段 1.2 落地 OOXML 解析与布局引擎：文本测量能力（HarfBuzzNative/TrueTypeFont）下沉到 `Transtopdf.Core`，新增 `ConversionOptions`/`FontResolver`；`Transtopdf.Docx` 新增 `Model.cs`、`DocxParser.cs`、`ContentParser.cs`、`StyleResolver.cs`、`NumberingFormatter.cs`、`LayoutEngine.cs`、`TableLayout.cs`；`Transtopdf` 新增 `DocxConverter` 门面；`Transtopdf.Tests` 新增 `DocxConverterTests`、`FontResolverTests`、`PdfiumHelper`。实测修复：OOXML 属性 `w:` 命名空间兼容、绘制指令合并（避免逐字 BT/ET 导致 PDFium 文本断行）、可变字形列表共享导致的清空、两遍布局编号计数器重置。`dotnet build -c Release` 成功，`dotnet test -c Release` 12/12 通过。
+- 2026-12-27：阶段 1.3 落地图片嵌入：`Core/DrawCommands.cs` 新增 `DrawImageCommand`/`PdfImageSource`（JPEG/PNG 魔数与头校验、稳定 key）；`Pdf/PngImageReader.cs` 实现 PNG 全 5 种行过滤器还原与灰度/RGB/索引/RGBA + tRNS 拆分 → `/FlateDecode` + `/Predictor 15` + `/SMask`；`Pdf/PdfWriter.cs` 增加图像 XObject 透传 JPEG、每页 `/XObject` 资源与 `/ImN Do`；`Docx` 解析 `w:drawing`（`wp:inline`/`wp:anchor`）与 VML `w:pict`，按 part 的 rId 关系读取 `ImagePart`，EMU→pt 换算；`LayoutEngine` 支持行内图片宽度/高度缩放、分页与行高；新增 `ImageConversionTests`（6 项）。`dotnet build -c Release` 成功，`dotnet test -c Release` 18/18 通过。
 
 ## 待确认
 

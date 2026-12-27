@@ -65,4 +65,59 @@ internal static class PdfiumHelper
             Marshal.FreeHGlobal(buffer);
         }
     }
+
+    /// <summary>统计 PDF 中图像页对象数量（FPDF_PAGEOBJ_IMAGE = 3），并渲染每页确认可正常光栅化。</summary>
+    public static int CountImageObjectsAndRender(byte[] pdf)
+    {
+        IntPtr buffer = Marshal.AllocHGlobal(pdf.Length);
+        try
+        {
+            Marshal.Copy(pdf, 0, buffer, pdf.Length);
+            var doc = fpdfview.FPDF_LoadMemDocument(buffer, pdf.Length, null!);
+            int pageCount = fpdfview.FPDF_GetPageCount(doc);
+            Assert.True(pageCount > 0, "PDFium 无法打开生成的 PDF。");
+            try
+            {
+                int imageCount = 0;
+                for (int p = 0; p < pageCount; p++)
+                {
+                    var page = fpdfview.FPDF_LoadPage(doc, p);
+                    try
+                    {
+                        int objects = fpdf_edit.FPDFPageCountObjects(page);
+                        for (int i = 0; i < objects; i++)
+                        {
+                            var obj = fpdf_edit.FPDFPageGetObject(page, i);
+                            if ((int)fpdf_edit.FPDFPageObjGetType(obj) == 3)
+                                imageCount++;
+                        }
+
+                        var bitmap = fpdfview.FPDFBitmapCreate(180, 240, 0);
+                        try
+                        {
+                            fpdfview.FPDFBitmapFillRect(bitmap, 0, 0, 180, 240, 0xFFFFFFFF);
+                            fpdfview.FPDF_RenderPageBitmap(bitmap, page, 0, 0, 180, 240, 0, 0);
+                        }
+                        finally
+                        {
+                            fpdfview.FPDFBitmapDestroy(bitmap);
+                        }
+                    }
+                    finally
+                    {
+                        fpdfview.FPDF_ClosePage(page);
+                    }
+                }
+                return imageCount;
+            }
+            finally
+            {
+                fpdfview.FPDF_CloseDocument(doc);
+            }
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
+    }
 }

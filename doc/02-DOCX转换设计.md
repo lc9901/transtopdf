@@ -54,7 +54,7 @@ IR 类型全部为 `internal`，不暴露到公开 API。
 | 分页约束 | `w:br type="page"`、`pageBreakBefore`、`keepNext`、`keepLines`、`cantSplit` 为硬约束 |
 | 表格 | 先按 `tblGrid` / `tblW` 定列宽，再逐行测量；`tblHeader` 跨页重复；`vMerge` 跨页继承；行高与单元格内边距参与分页 |
 | 页眉页脚 | 按节解析 `headerReference` / `footerReference`，支持 `titlePg` 首页不同与奇偶页不同；页码域 `PAGE` / `NUMPAGES` 在布局时求值 |
-| 图片 | `wp:extent` + `a:srcRect` + DPI 计算目标矩形；`mc:AlternateContent` 只取 `mc:Choice` 优先的一份 |
+| 图片 | `wp:extent` EMU 转 pt 作为目标矩形（当前已实现，超宽/超高按比例缩放并参与分页）；`a:srcRect` 裁剪与 `wp:anchor` 浮动定位留待 1.4（浮动图片暂降级为行内并记告警）；VML `w:pict` + `v:imagedata` 按 `style` 宽高解析；`mc:AlternateContent` 只取 `mc:Choice` 优先的一份 |
 | 文本框 | `wps:txbxContent` / `v:textbox` 作为独立内容流递归布局，按 `wp:anchor` 定位 |
 | 字形收集 | 每次 `DrawText` 把实际 glyph ID 累加到对应 `(fontFace, style)` 的集合中，供写入器统一子集化 |
 
@@ -62,7 +62,13 @@ IR 类型全部为 `internal`，不暴露到公开 API。
 
 **必做**：段落与字符样式、样式继承、编号列表、表格（合并/边框底纹/跨页表头/行不拆页）、节与页面、页眉页脚与页码、分页控制、超链接与书签、内嵌 JPEG/PNG 图片、域缓存与目录缓存、`mc:AlternateContent` 去重。
 
-**二期**：浮动图片环绕、文本框（DrawingML + VML）、基础形状、脚注尾注、分栏、批注与修订策略、OMML 公式、目录重算。
+**已实现（1.3 图片范围）**：
+- JPEG 原字节透传为 `/DCTDecode` Image XObject（1/3/4 通道分别 `/DeviceGray`/`/DeviceRGB`/`/DeviceCMYK`）。
+- PNG 解析 IHDR/PLTE/tRNS/IDAT，还原全部 5 种行过滤器后重建 None 行，按 `/FlateDecode` + `/Predictor 15` 写入；RGBA/Gray+Alpha 及 `tRNS` 透明色拆出 `/SMask` 灰度蒙版；索引色写 `/Indexed` 调色板。仅支持 8-bit 非交错 PNG。
+- 同一 `PdfImageSource` 按字节 SHA256 key 去重，多页复用同一 XObject。
+- BMP/GIF/TIFF/WEBP/EMF/WMF 以及 16-bit/交错 PNG：`PdfImageSource.TryCreate` 返回 null，按 `ConversionOptions.ImageFallback` 走占位框 / 跳过 / 抛 `ConversionException`。
+
+**二期**：`a:srcRect` 图片裁剪、`wp:anchor` 浮动定位与文字环绕、文本框（DrawingML + VML）、基础形状、脚注尾注、分栏、批注与修订策略、OMML 公式、目录重算。
 
 **降级/占位**：OLE、图表、SmartArt、复杂渐变阴影、东亚禁则与标点压缩。
 
