@@ -8,7 +8,9 @@ internal sealed record RawXlsxOptions(
     string? StylesXml = null,
     string? SharedStringsXml = null,
     string? WorkbookPrXml = null,
-    string? DefinedNamesXml = null);
+    string? DefinedNamesXml = null,
+    string? DrawingXml = null,
+    byte[]? ImageBytes = null);
 
 /// <summary>一张原始工作表：SheetXml 为 x:worksheet 内的子元素（sheetData、cols、mergeCells 等）。</summary>
 internal sealed record RawXlsxSheet(
@@ -45,6 +47,12 @@ internal static class RawXlsx
         if (hasSharedStrings)
             contentTypes.Append("<Override PartName=\"/xl/sharedStrings.xml\" " +
                 "ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml\"/>");
+        bool hasDrawing = options?.DrawingXml is not null;
+        if (options?.ImageBytes is not null)
+            contentTypes.Append("<Default Extension=\"png\" ContentType=\"image/png\"/>");
+        if (hasDrawing)
+            contentTypes.Append("<Override PartName=\"/xl/drawings/drawing1.xml\" " +
+                "ContentType=\"application/vnd.openxmlformats-officedocument.drawing+xml\"/>");
         for (int i = 0; i < sheets.Count; i++)
             contentTypes.Append($"<Override PartName=\"/xl/worksheets/sheet{i + 1}.xml\" " +
                 "ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>");
@@ -104,6 +112,29 @@ internal static class RawXlsx
                     $"<worksheet xmlns=\"{X}\" xmlns:r=\"{R}\">{sheets[i].SheetXml}</worksheet>";
                 Write(zip, $"xl/worksheets/sheet{i + 1}.xml", ws);
             }
+            if (hasDrawing)
+            {
+                Write(zip, "xl/drawings/drawing1.xml",
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>" +
+                    "<xdr:wsDr xmlns:xdr=\"http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing\" " +
+                    "xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" " +
+                    $"xmlns:r=\"{R}\">" +
+                    options!.DrawingXml + "</xdr:wsDr>");
+                Write(zip, "xl/worksheets/_rels/sheet1.xml.rels",
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>" +
+                    $"<Relationships xmlns=\"{PkgRelNs}\">" +
+                    $"<Relationship Id=\"rId1\" Type=\"{R}/drawing\" Target=\"../drawings/drawing1.xml\"/>" +
+                    "</Relationships>");
+                if (options.ImageBytes is not null)
+                {
+                    Write(zip, "xl/drawings/_rels/drawing1.xml.rels",
+                        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>" +
+                        $"<Relationships xmlns=\"{PkgRelNs}\">" +
+                        $"<Relationship Id=\"rId1\" Type=\"{R}/image\" Target=\"../media/image1.png\"/>" +
+                        "</Relationships>");
+                    WriteBytes(zip, "xl/media/image1.png", options.ImageBytes);
+                }
+            }
         }
         stream.Position = 0;
         return stream;
@@ -125,6 +156,13 @@ internal static class RawXlsx
         var entry = zip.CreateEntry(path);
         using var writer = new StreamWriter(entry.Open(), new UTF8Encoding(false));
         writer.Write(content);
+    }
+
+    private static void WriteBytes(ZipArchive zip, string path, byte[] content)
+    {
+        var entry = zip.CreateEntry(path);
+        using var stream = entry.Open();
+        stream.Write(content, 0, content.Length);
     }
 
     private static string Escape(string value)

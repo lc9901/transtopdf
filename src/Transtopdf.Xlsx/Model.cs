@@ -23,6 +23,8 @@ internal sealed class SheetModel
     public Dictionary<int, RowModel> Rows { get; } = new();
     public Dictionary<(int Row, int Col), CellModel> Cells { get; } = new();
     public List<MergedRange> Merges { get; } = new();
+    public List<DrawingAnchorModel> Drawings { get; } = new();
+    public List<ConditionalFormatRule> ConditionalFormats { get; } = new();
     public PageSetupModel PageSetup { get; } = new();
     public string? PrintArea { get; init; }
     public (int FirstRow, int LastRow)? PrintTitleRows { get; set; }
@@ -56,7 +58,12 @@ internal sealed class StyleTable
 {
     public List<CellStyleModel> CellXfs { get; } = new();
     public Dictionary<int, string> CustomNumFmts { get; } = new();
+    /// <summary>差异样式（dxfs），供条件格式覆盖填充/字体颜色。</summary>
+    public List<DxfStyle> Dxfs { get; } = new();
 }
+
+/// <summary>条件格式差异样式：仅取填充色（dxf fill 用 bgColor）与字体颜色。</summary>
+internal sealed record DxfStyle(PdfColor? Fill, PdfColor? FontColor);
 
 internal sealed class CellStyleModel
 {
@@ -93,6 +100,47 @@ internal sealed record CellAlignment(
     int TextRotation = 0);
 
 internal sealed record PageBreak(int Id, int Max, bool Manual);
+
+internal enum DrawingAnchorKind
+{
+    /// <summary>起止单元格 + 偏移（xdr:twoCellAnchor）。</summary>
+    TwoCell,
+    /// <summary>起始单元格 + 偏移 + 固定尺寸（xdr:oneCellAnchor）。</summary>
+    OneCell,
+    /// <summary>相对工作表原点的绝对坐标 + 固定尺寸（xdr:absoluteAnchor）。</summary>
+    Absolute,
+}
+
+/// <summary>
+/// 工作表绘图对象（3.3 仅图片）。From/To 列行为 OOXML 的 0 起坐标，偏移与尺寸为 PDF point。
+/// </summary>
+internal sealed record DrawingAnchorModel(
+    DrawingAnchorKind Kind,
+    int FromCol, int FromRow, double FromColOffsetPt, double FromRowOffsetPt,
+    int ToCol, int ToRow, double ToColOffsetPt, double ToRowOffsetPt,
+    double PosXPt, double PosYPt, double WidthPt, double HeightPt,
+    PdfImageSource Image, ImageCrop? Crop, string Name);
+
+internal enum ConditionalFormatKind
+{
+    CellIs,
+    ColorScale,
+}
+
+internal sealed record ColorScaleStop(string Type, double Value, PdfColor Color);
+
+/// <summary>
+/// 条件格式规则：Ranges 复用 MergedRange 表达矩形区域（行列 1 起闭区间）。
+/// cellIs 的 Fill/FontColor 来自 dxf；colorScale 按 ColorScaleStops 逐格插值填充。
+/// </summary>
+internal sealed record ConditionalFormatRule(
+    ConditionalFormatKind Kind,
+    IReadOnlyList<MergedRange> Ranges,
+    string? Operator,
+    IReadOnlyList<string> Formulas,
+    PdfColor? Fill,
+    PdfColor? FontColor,
+    IReadOnlyList<ColorScaleStop> ColorScaleStops);
 
 /// <summary>页眉页脚（按 1 起页码选择奇偶/首页变体）。</summary>
 internal sealed record HeaderFooterModel(

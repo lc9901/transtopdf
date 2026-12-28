@@ -29,6 +29,14 @@ internal sealed class XlsxLayoutEngine
     private readonly WarningSink _warnings;
     private readonly Dictionary<(string? Family, bool Bold, bool Italic, bool EastAsian), FontSource> _fontCache = new();
     private readonly Dictionary<string, bool> _cjkSupport = new(StringComparer.OrdinalIgnoreCase);
+    // 当前工作表的条件格式解析结果（Layout 按工作表顺序同步布局，逐表重置）
+    private SheetModel? _currentSheet;
+    private List<ResolvedConditional> _conditionals = new();
+
+    private sealed record ResolvedConditional(
+        ConditionalFormatRule Rule,
+        IReadOnlyList<MergedRange> Ranges,
+        double[]? StopValues);
 
     private sealed record PageEntry(PdfPage Page, SheetModel Sheet, int PageNoInSheet);
 
@@ -183,6 +191,8 @@ internal sealed class XlsxLayoutEngine
         var colGroups = SplitGroups(colX, colWidth, hasTitleCols ? titleColEnd + 1 : 0, colCount, bodyLimitW, forcedColBreaks);
         var rowGroups = SplitGroups(rowY, rowHeight, hasTitleRows ? titleRowEnd + 1 : 0, rowCount, bodyLimitH, forcedRowBreaks);
         var merges = BuildMergeMap(sheet, r1, c1, r2, c2);
+        _currentSheet = sheet;
+        _conditionals = BuildConditionals(sheet, r1, c1, r2, c2);
 
         IEnumerable<((int Start, int End) Col, (int Start, int End) Row)> order = page.PageOrderDownThenOver
             ? colGroups.SelectMany(ci => rowGroups.Select(ri => (ci, ri)))
@@ -300,6 +310,286 @@ internal sealed class XlsxLayoutEngine
                 rowGroup, titleCols, scale, contentLeft, contentTop, 0, titleH, merges);
         DrawBlock(commands, sheet, styles, page, r1, c1, colX, rowY, colWidth, rowHeight,
             rowGroup, colGroup, scale, contentLeft, contentTop, titleW, titleH, merges);
+        DrawImages(commands, sheet, r1, c1, colX, rowY, colGroup, rowGroup, scale,
+            contentLeft, contentTop, titleW, titleH);
+    }
+
+    /// <summary>
+    /// 绘制落在当前页正文块内的图片（3.3）：锚点坐标相对打印区域左上角（与 colX/rowY 同一坐标系），
+    /// 按正文块原点换算到 PDF 左下原点。图片在单元格之后绘制（Excel 绘图层位于单元格之上）。
+    /// 跨分页边界的图片按起始页整幅绘制并告警（Core IR 无裁剪路径指令）。
+    /// </summary>
+    private void DrawImages(List<DrawCommand> commands, SheetModel sheet, int r1, int c1,
+        double[] colX, double[] rowY,
+        (int Start, int End) colGroup, (int Start, int End) rowGroup, double scale,
+        double contentLeft, double contentTop, double titleW, double titleH)
+    {
+        if (sheet.Drawings.Count == 0) return;
+        int colCount = colX.Length - 1;
+        int rowCount = rowY.Length - 1;
+        double bodyLeft = colX[colGroup.Start];
+        double bodyTop = rowY[rowGroup.Start];
+        double bodyRight = colX[colGroup.End];
+        double bodyBottom = rowY[rowGroup.End];
+
+        double ColumnX(int col0)
+        {
+            int index = col0 - (c1 - 1);
+            if (index <= 0) return 0;
+            return index >= colCount ? colX[colCount] : colX[index];
+        }
+        double RowY(int row0)
+        {
+            int index = row0 - (r1 - 1);
+            if (index <= 0) return 0;
+            return index >= rowCount ? rowY[rowCount] : rowY[index];
+        }
+
+        foreach (var drawing in sheet.Drawings)
+        {
+            double x, y, w, h;
+            switch (drawing.Kind)
+            {
+                case DrawingAnchorKind.TwoCell:
+                    x = ColumnX(drawing.FromCol) + drawing.FromColOffsetPt;
+                    y = RowY(drawing.FromRow) + drawing.FromRowOffsetPt;
+                    w = ColumnX(drawing.ToCol) + drawing.ToColOffsetPt - x;
+                    h = RowY(drawing.ToRow) + drawing.ToRowOffsetPt - y;
+                    break;
+                case DrawingAnchorKind.OneCell:
+                    x = ColumnX(drawing.FromCol) + drawing.FromColOffsetPt;
+                    y = RowY(drawing.FromRow) + drawing.FromRowOffsetPt;
+                    w = drawing.WidthPt;
+                    h = drawing.HeightPt;
+                    break;
+                default:
+                    if (r1 != 1 || c1 != 1)
+                    {
+                        _warnings.Add("绝对定位工作表图片在非 A1 起点的打印区域暂不支持，已跳过。");
+                        continue;
+                    }
+                    x = drawing.PosXPt;
+                    y = drawing.PosYPt;
+                    w = drawing.WidthPt;
+                    h = drawing.HeightPt;
+                    break;
+            }
+            if (w <= 0.01 || h <= 0.01) continue;
+            // 仅绘制锚点（左上角）落在本页正文块内的图片，避免跨页重复
+            if (x < bodyLeft - 0.01 || x >= bodyRight - 0.01 ||
+                y < bodyTop - 0.01 || y >= bodyBottom - 0.01) continue;
+            if (x + w > bodyRight + 0.01 || y + h > bodyBottom + 0.01)
+                _warnings.Add("工作表图片跨分页边界，已按起始页整幅绘制。");
+
+            double pdfLeft = contentLeft + titleW + (x - bodyLeft) * scale;
+            double pdfTop = contentTop - titleH - (y - bodyTop) * scale;
+            double pdfWidth = w * scale;
+            double pdfHeight = h * scale;
+            if (commands.Count > MaxCommandsPerPage)
+                throw new ConversionException("XLSX 单页绘制指令超过安全上限。");
+            commands.Add(new DrawImageCommand(pdfLeft, pdfTop - pdfHeight, pdfWidth, pdfHeight,
+                drawing.Image, drawing.Crop));
+        }
+    }
+
+    // ---------------- 条件格式（3.3） ----------------
+
+    private List<ResolvedConditional> BuildConditionals(SheetModel sheet, int r1, int c1, int r2, int c2)
+    {
+        var list = new List<ResolvedConditional>();
+        foreach (var rule in sheet.ConditionalFormats)
+        {
+            var ranges = new List<MergedRange>();
+            foreach (var range in rule.Ranges)
+            {
+                int fr = Math.Max(range.FirstRow, r1), lr = Math.Min(range.LastRow, r2);
+                int fc = Math.Max(range.FirstCol, c1), lc = Math.Min(range.LastCol, c2);
+                if (fr <= lr && fc <= lc) ranges.Add(new MergedRange(fr, lr, fc, lc));
+            }
+            if (ranges.Count == 0) continue;
+
+            if (rule.Kind == ConditionalFormatKind.CellIs)
+            {
+                if (rule.Operator is not ("greaterThan" or "lessThan" or "greaterThanOrEqual"
+                    or "lessThanOrEqual" or "equal" or "notEqual" or "between" or "notBetween"))
+                {
+                    _warnings.Add($"条件格式比较运算符 {rule.Operator} 暂不支持，已忽略该规则。");
+                    continue;
+                }
+                if (rule.Operator is "between" or "notBetween" && rule.Formulas.Count < 2)
+                {
+                    _warnings.Add("区间条件格式缺少两个阈值公式，已忽略该规则。");
+                    continue;
+                }
+                bool supported = true;
+                foreach (string formula in rule.Formulas)
+                {
+                    if (TryParseNumber(formula, out _)) continue;
+                    if (TryParseCellRef(formula, out _, out _)) continue;
+                    supported = false;
+                    break;
+                }
+                if (!supported)
+                {
+                    _warnings.Add("条件格式公式仅支持数值字面量与单元格引用，已忽略该规则。");
+                    continue;
+                }
+                list.Add(new ResolvedConditional(rule, ranges, null));
+                continue;
+            }
+
+            // colorScale：阈值 min/max 取区域内数值单元格极值，percent/percentile 按排序分布取值
+            var values = new List<double>();
+            foreach (var range in ranges)
+            {
+                for (int row = range.FirstRow; row <= range.LastRow; row++)
+                {
+                    for (int col = range.FirstCol; col <= range.LastCol; col++)
+                    {
+                        if (sheet.Cells.TryGetValue((row, col), out var cell) && cell.IsNumber)
+                            values.Add(cell.NumberValue);
+                    }
+                }
+            }
+            if (values.Count == 0) continue;
+            values.Sort();
+            double min = values[0], max = values[^1];
+            if (max - min < 1e-12) continue;
+            var stops = new double[rule.ColorScaleStops.Count];
+            for (int i = 0; i < stops.Length; i++)
+            {
+                var stop = rule.ColorScaleStops[i];
+                stops[i] = stop.Type switch
+                {
+                    "min" => min,
+                    "max" => max,
+                    "num" => stop.Value,
+                    "percent" => min + (max - min) * Math.Clamp(stop.Value, 0, 100) / 100.0,
+                    "percentile" => Percentile(values, stop.Value),
+                    _ => min,
+                };
+            }
+            list.Add(new ResolvedConditional(rule, ranges, stops));
+        }
+        return list;
+    }
+
+    private static double Percentile(List<double> sorted, double percentile)
+    {
+        if (sorted.Count == 1) return sorted[0];
+        double pos = Math.Clamp(percentile, 0, 100) / 100.0 * (sorted.Count - 1);
+        int lo = (int)Math.Floor(pos);
+        int hi = Math.Min(sorted.Count - 1, lo + 1);
+        double t = pos - lo;
+        return sorted[lo] + (sorted[hi] - sorted[lo]) * t;
+    }
+
+    /// <summary>按条件格式规则覆盖单元格填充色/字体颜色（后定义规则覆盖先前规则）。</summary>
+    private CellStyleModel ApplyConditionalStyle(CellStyleModel style, int row, int col, CellModel? cell)
+    {
+        if (_conditionals.Count == 0) return style;
+        PdfColor? fill = null, fontColor = null;
+        foreach (var rc in _conditionals)
+        {
+            bool matched = false;
+            foreach (var range in rc.Ranges)
+            {
+                if (row >= range.FirstRow && row <= range.LastRow &&
+                    col >= range.FirstCol && col <= range.LastCol)
+                {
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched) continue;
+            if (cell is null || !cell.IsNumber) continue;
+            if (rc.Rule.Kind == ConditionalFormatKind.CellIs)
+            {
+                if (!MatchesCellIs(rc.Rule, cell.NumberValue)) continue;
+                if (rc.Rule.Fill is { } f) fill = f;
+                if (rc.Rule.FontColor is { } fc) fontColor = fc;
+            }
+            else if (rc.StopValues is { } stops)
+            {
+                if (ColorScaleColor(rc.Rule.ColorScaleStops, stops, cell.NumberValue) is { } c)
+                    fill = c;
+            }
+        }
+        if (fill is null && fontColor is null) return style;
+        return new CellStyleModel
+        {
+            NumFmtId = style.NumFmtId,
+            NumFmtCode = style.NumFmtCode,
+            Font = fontColor is { } color ? style.Font with { Color = color } : style.Font,
+            Fill = fill ?? style.Fill,
+            Borders = style.Borders,
+            Alignment = style.Alignment,
+        };
+    }
+
+    private bool MatchesCellIs(ConditionalFormatRule rule, double value)
+    {
+        double? first = ResolveFormula(rule.Formulas[0]);
+        if (first is null) return false;
+        double? second = rule.Formulas.Count > 1 ? ResolveFormula(rule.Formulas[1]) : null;
+        return rule.Operator switch
+        {
+            "greaterThan" => value > first,
+            "lessThan" => value < first,
+            "greaterThanOrEqual" => value >= first,
+            "lessThanOrEqual" => value <= first,
+            "equal" => Math.Abs(value - first.Value) < 1e-9,
+            "notEqual" => Math.Abs(value - first.Value) >= 1e-9,
+            "between" => second is not null && value >= Math.Min(first.Value, second.Value)
+                         && value <= Math.Max(first.Value, second.Value),
+            "notBetween" => second is not null && (value < Math.Min(first.Value, second.Value)
+                             || value > Math.Max(first.Value, second.Value)),
+            _ => false,
+        };
+    }
+
+    private double? ResolveFormula(string formula)
+    {
+        if (TryParseNumber(formula, out double number)) return number;
+        if (_currentSheet is not null && TryParseCellRef(formula, out int row, out int col) &&
+            _currentSheet.Cells.TryGetValue((row, col), out var cell) && cell.IsNumber)
+            return cell.NumberValue;
+        return null;
+    }
+
+    private static bool TryParseNumber(string text, out double value)
+        => double.TryParse(text.Trim(), NumberStyles.Float, Inv, out value);
+
+    private static bool TryParseCellRef(string text, out int row, out int col)
+    {
+        row = col = 0;
+        string token = text.Trim().Replace("$", string.Empty);
+        if (token.Length == 0 || token.Contains('!')) return false;
+        return XlsxParser.TryParseCellRef(token, out row, out col);
+    }
+
+    private static PdfColor? ColorScaleColor(IReadOnlyList<ColorScaleStop> stops,
+        double[] stopValues, double value)
+    {
+        if (stops.Count < 2) return null;
+        if (value <= stopValues[0]) return stops[0].Color;
+        if (value >= stopValues[^1]) return stops[^1].Color;
+        for (int i = 0; i < stops.Count - 1; i++)
+        {
+            double lo = stopValues[i], hi = stopValues[i + 1];
+            if (value < lo || value > hi) continue;
+            if (hi - lo < 1e-12) return stops[i].Color;
+            double t = (value - lo) / (hi - lo);
+            return Lerp(stops[i].Color, stops[i + 1].Color, t);
+        }
+        return stops[^1].Color;
+    }
+
+    private static PdfColor Lerp(PdfColor a, PdfColor b, double t)
+    {
+        t = Math.Clamp(t, 0, 1);
+        byte Mix(byte x, byte y) => (byte)Math.Round(x + (y - x) * t);
+        return new PdfColor(Mix(a.R, b.R), Mix(a.G, b.G), Mix(a.B, b.B));
     }
 
     private void DrawBlock(List<DrawCommand> commands, SheetModel sheet, StyleTable styles, PageSetupModel page,
@@ -358,8 +648,9 @@ internal sealed class XlsxLayoutEngine
                     if ((merge.LastRow > row || merge.LastCol > col) &&
                         (endRi < merge.LastRow - r1 || endCi < merge.LastCol - c1))
                         _warnings.Add("合并单元格跨分页边界，已按页裁剪填充与边框，内容只在起始页绘制。");
-                    DrawCell(commands, sheet.Cells.GetValueOrDefault((row, col)),
-                        GetStyle(sheet, styles, row, col), x, y, w, h, scale);
+                    var mergeCell = sheet.Cells.GetValueOrDefault((row, col));
+                    var mergeStyle = ApplyConditionalStyle(GetStyle(sheet, styles, row, col), row, col, mergeCell);
+                    DrawCell(commands, mergeCell, mergeStyle, x, y, w, h, scale);
                     continue;
                 }
 
@@ -368,8 +659,9 @@ internal sealed class XlsxLayoutEngine
                 double cy = PdfY(rowY[ri]);
                 double cw = colWidth[ci] * scale;
                 double ch = rowHeight[ri] * scale;
-                DrawCell(commands, sheet.Cells.GetValueOrDefault((row, col)),
-                    GetStyle(sheet, styles, row, col), cx, cy, cw, ch, scale);
+                var cell = sheet.Cells.GetValueOrDefault((row, col));
+                var style = ApplyConditionalStyle(GetStyle(sheet, styles, row, col), row, col, cell);
+                DrawCell(commands, cell, style, cx, cy, cw, ch, scale);
             }
         }
     }

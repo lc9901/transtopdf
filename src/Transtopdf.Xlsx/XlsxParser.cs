@@ -16,11 +16,14 @@ internal static class XlsxParser
 {
     internal static readonly XNamespace X = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
     internal static readonly XNamespace R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    private static readonly XNamespace Xdr = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing";
+    private static readonly XNamespace A = "http://schemas.openxmlformats.org/drawingml/2006/main";
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
     private const int MaxCol = 16384;
     private const int MaxRow = 1048576;
     private const double PointsPerInch = 72.0;
+    private const double EmuPerPoint = 12700.0;
 
     public static WorkbookModel Parse(Stream xlsx, ConversionOptions options, WarningSink warnings)
     {
@@ -86,7 +89,8 @@ internal static class XlsxParser
                 continue;
             }
             var ws = ParseWorksheet(wsPart, sheetIndex, name, styles, sharedStrings,
-                printAreas.GetValueOrDefault(sheetIndex), printTitles.GetValueOrDefault(sheetIndex), warnings);
+                printAreas.GetValueOrDefault(sheetIndex), printTitles.GetValueOrDefault(sheetIndex),
+                options, warnings);
             if (ws is not null) model.Sheets.Add(ws);
             sheetIndex++;
         }
@@ -179,6 +183,17 @@ internal static class XlsxParser
         }
         if (table.CellXfs.Count == 0)
             table.CellXfs.Add(new CellStyleModel());
+
+        // dxfs：条件格式差异样式，纯色背景取 bgColor（与 cellXfs 的 fgColor 约定不同）
+        foreach (var dxf in root.Element(X + "dxfs")?.Elements(X + "dxf") ?? Enumerable.Empty<XElement>())
+        {
+            var pattern = dxf.Element(X + "fill")?.Element(X + "patternFill");
+            PdfColor? fill = pattern is null
+                ? null
+                : ParseColor(pattern.Element(X + "bgColor")) ?? ParseColor(pattern.Element(X + "fgColor"));
+            PdfColor? fontColor = ParseColor(dxf.Element(X + "font")?.Element(X + "color"));
+            table.Dxfs.Add(new DxfStyle(fill, fontColor));
+        }
         return table;
     }
 
@@ -252,7 +267,8 @@ internal static class XlsxParser
     // ---------------- 工作表 ----------------
 
     private static SheetModel? ParseWorksheet(WorksheetPart part, int index, string name,
-        StyleTable styles, List<string> sharedStrings, string? printArea, string? printTitles, WarningSink warnings)
+        StyleTable styles, List<string> sharedStrings, string? printArea, string? printTitles,
+        ConversionOptions options, WarningSink warnings)
     {
         var root = LoadPart(part)?.Root;
         if (root is null || root.Name != X + "worksheet")
@@ -360,12 +376,287 @@ internal static class XlsxParser
         if (sheet.MaxRow == 0) sheet.MaxRow = 1;
         if (sheet.MaxCol == 0) sheet.MaxCol = 1;
 
-        if (root.Element(X + "headerFooter") is not null ||
-            root.Element(X + "rowBreaks") is not null || root.Element(X + "colBreaks") is not null)
-            warnings.Add("页眉页脚与手动分页符将在后续阶段支持，当前按默认分页绘制。");
-        if (root.Element(X + "drawing") is not null)
-            warnings.Add("工作表绘图对象（单元格图片/图表/形状）暂不支持，已忽略。");
+        if (root.Element(X + "drawing") is { } drawingRef)
+            ParseDrawings(part, drawingRef, sheet, options, warnings);
+        ParseConditionalFormats(root, sheet, styles, warnings);
         return sheet;
+    }
+
+    // ---------------- 绘图对象（3.3 图片） ----------------
+
+    private static void ParseDrawings(WorksheetPart part, XElement drawingRef, SheetModel sheet,
+        ConversionOptions options, WarningSink warnings)
+    {
+        string? rId = Attr(drawingRef, R + "id");
+        if (string.IsNullOrEmpty(rId)) return;
+        DrawingsPart? drawingsPart;
+        try
+        {
+            drawingsPart = part.GetPartById(rId!) as DrawingsPart;
+        }
+        catch (Exception ex) when (ex is ArgumentOutOfRangeException or KeyNotFoundException or InvalidOperationException)
+        {
+            drawingsPart = null;
+        }
+        if (drawingsPart is null)
+        {
+            warnings.Add("工作表绘图部件关系无效，已忽略绘图对象。");
+            return;
+        }
+        var root = LoadPart(drawingsPart)?.Root;
+        if (root is null || root.Name != Xdr + "wsDr")
+        {
+            warnings.Add("工作表绘图部件为空或格式无效，已忽略。");
+            return;
+        }
+
+        long maxImageBytes = Math.Max(1024, Math.Min(options.MaxUncompressedEntryBytes, options.MaxTotalUncompressedBytes));
+
+        PdfImageSource? ResolveImage(string? embedId)
+        {
+            if (string.IsNullOrEmpty(embedId)) return null;
+            try
+            {
+                foreach (var pair in drawingsPart.Parts)
+                {
+                    if (pair.RelationshipId != embedId) continue;
+                    if (pair.OpenXmlPart is ImagePart imagePart)
+                    {
+                        using var stream = imagePart.GetStream(FileMode.Open, FileAccess.Read);
+                        return PdfImageSource.TryCreate(ReadBounded(stream, maxImageBytes));
+                    }
+                }
+            }
+            catch (ConversionException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                throw new ConversionException("读取工作表图片失败。", ex);
+            }
+            return null;
+        }
+
+        static bool TryReadMarker(XElement? marker, out int col, out int row, out double colOffPt, out double rowOffPt)
+        {
+            // xdr:from/xdr:to 的 col/colOff/row/rowOff 是子元素而非属性
+            col = row = 0;
+            colOffPt = rowOffPt = 0;
+            if (marker is null) return false;
+            double Elem(string name)
+            {
+                string? raw = marker.Element(Xdr + name)?.Value;
+                return double.TryParse(raw, NumberStyles.Float, Inv, out double v) ? v : 0;
+            }
+            col = (int)Elem("col");
+            row = (int)Elem("row");
+            colOffPt = Elem("colOff") / EmuPerPoint;
+            rowOffPt = Elem("rowOff") / EmuPerPoint;
+            return col >= 0 && col < MaxCol && row >= 0 && row < MaxRow;
+        }
+
+        foreach (var anchor in root.Elements())
+        {
+            DrawingAnchorKind kind;
+            int fromCol = 0, fromRow = 0, toCol = 0, toRow = 0;
+            double fromColOff = 0, fromRowOff = 0, toColOff = 0, toRowOff = 0;
+            double posX = 0, posY = 0, widthPt = 0, heightPt = 0;
+
+            if (anchor.Name == Xdr + "twoCellAnchor")
+            {
+                kind = DrawingAnchorKind.TwoCell;
+                if (!TryReadMarker(anchor.Element(Xdr + "from"), out fromCol, out fromRow, out fromColOff, out fromRowOff) ||
+                    !TryReadMarker(anchor.Element(Xdr + "to"), out toCol, out toRow, out toColOff, out toRowOff))
+                {
+                    warnings.Add("工作表图片锚点缺少有效的 from/to 单元格，已跳过。");
+                    continue;
+                }
+            }
+            else if (anchor.Name == Xdr + "oneCellAnchor")
+            {
+                kind = DrawingAnchorKind.OneCell;
+                var ext = anchor.Element(Xdr + "ext");
+                if (!TryReadMarker(anchor.Element(Xdr + "from"), out fromCol, out fromRow, out fromColOff, out fromRowOff) ||
+                    ext is null)
+                {
+                    warnings.Add("工作表图片锚点缺少有效的 from/ext，已跳过。");
+                    continue;
+                }
+                widthPt = AttrDouble(ext, "cx") / EmuPerPoint;
+                heightPt = AttrDouble(ext, "cy") / EmuPerPoint;
+            }
+            else if (anchor.Name == Xdr + "absoluteAnchor")
+            {
+                kind = DrawingAnchorKind.Absolute;
+                var pos = anchor.Element(Xdr + "pos");
+                var ext = anchor.Element(Xdr + "ext");
+                if (pos is null || ext is null)
+                {
+                    warnings.Add("工作表图片绝对锚点缺少 pos/ext，已跳过。");
+                    continue;
+                }
+                posX = AttrDouble(pos, "x") / EmuPerPoint;
+                posY = AttrDouble(pos, "y") / EmuPerPoint;
+                widthPt = AttrDouble(ext, "cx") / EmuPerPoint;
+                heightPt = AttrDouble(ext, "cy") / EmuPerPoint;
+            }
+            else
+            {
+                continue; // 仅处理三种标准锚点
+            }
+
+            foreach (var child in anchor.Elements())
+            {
+                if (child.Name == Xdr + "pic")
+                {
+                    var blipFill = child.Element(Xdr + "blipFill");
+                    string? embed = Attr(blipFill?.Element(A + "blip"), R + "embed");
+                    ImageCrop? crop = null;
+                    var srcRect = blipFill?.Element(A + "srcRect");
+                    if (srcRect is not null)
+                    {
+                        // a:srcRect 四边为千分比（100000 = 100%），与 PPTX 裁剪规则一致
+                        var candidate = new ImageCrop(
+                            AttrDouble(srcRect, "l") / 100000.0,
+                            AttrDouble(srcRect, "t") / 100000.0,
+                            AttrDouble(srcRect, "r") / 100000.0,
+                            AttrDouble(srcRect, "b") / 100000.0);
+                        if (candidate.IsValid) crop = candidate;
+                        else warnings.Add("工作表图片裁剪区域无效，已忽略裁剪。");
+                    }
+                    string name = Attr(child.Element(Xdr + "nvPicPr")?.Element(Xdr + "cNvPr"), "name") ?? "Picture";
+                    var image = ResolveImage(embed);
+                    if (image is null)
+                    {
+                        switch (options.ImageFallback)
+                        {
+                            case ImageFallbackPolicy.Throw:
+                                throw new ConversionException("工作表包含无法解析或格式不支持的图片。");
+                            default:
+                                warnings.Add("工作表图片格式不支持或数据缺失（仅支持 JPEG/PNG），已跳过。");
+                                break;
+                        }
+                        continue;
+                    }
+                    if (kind != DrawingAnchorKind.TwoCell && (widthPt <= 0 || heightPt <= 0))
+                    {
+                        warnings.Add("工作表图片锚点尺寸无效，已跳过。");
+                        continue;
+                    }
+                    sheet.Drawings.Add(new DrawingAnchorModel(kind,
+                        fromCol, fromRow, fromColOff, fromRowOff, toCol, toRow, toColOff, toRowOff,
+                        posX, posY, widthPt, heightPt, image, crop, name));
+                    // 图片锚点参与已用范围扩展（与 Excel 一致：无显式打印区域时图片会影响分页范围）
+                    if (kind != DrawingAnchorKind.Absolute)
+                    {
+                        // xdr 的 to 是右下角标记；偏移为 0 时落在下一列/行的左/上边缘，覆盖列到 to 前一列
+                        int endCol = kind == DrawingAnchorKind.TwoCell
+                            ? Math.Max(fromCol + 1, toCol + (toColOff > 0.01 ? 1 : 0))
+                            : fromCol + 1;
+                        int endRow = kind == DrawingAnchorKind.TwoCell
+                            ? Math.Max(fromRow + 1, toRow + (toRowOff > 0.01 ? 1 : 0))
+                            : fromRow + 1;
+                        sheet.MaxCol = Math.Max(sheet.MaxCol, endCol);
+                        sheet.MaxRow = Math.Max(sheet.MaxRow, endRow);
+                    }
+                }
+                else if (child.Name == Xdr + "sp")
+                    warnings.Add("工作表绘图对象中的形状/文本框暂不支持，已跳过。");
+                else if (child.Name == Xdr + "graphicFrame")
+                    warnings.Add("工作表绘图对象中的图表暂不支持，已跳过。");
+                else if (child.Name == Xdr + "grpSp" || child.Name == Xdr + "cxnSp")
+                    warnings.Add("工作表绘图对象中的组合/连接符暂不支持，已跳过。");
+            }
+        }
+    }
+
+    // ---------------- 条件格式（3.3 基础规则） ----------------
+
+    private static void ParseConditionalFormats(XElement root, SheetModel sheet, StyleTable styles, WarningSink warnings)
+    {
+        foreach (var container in root.Elements(X + "conditionalFormatting"))
+        {
+            string sqref = Attr(container, "sqref") ?? string.Empty;
+            var ranges = ParseSqRef(sqref);
+            if (ranges.Count == 0)
+            {
+                warnings.Add($"条件格式区域 {sqref} 无效，已忽略。");
+                continue;
+            }
+            foreach (var ruleEl in container.Elements(X + "cfRule"))
+            {
+                string type = Attr(ruleEl, "type") ?? string.Empty;
+                if (type == "cellIs")
+                {
+                    string? op = Attr(ruleEl, "operator");
+                    var formulas = ruleEl.Elements(X + "formula").Select(f => f.Value.Trim()).ToList();
+                    if (string.IsNullOrEmpty(op) || formulas.Count == 0)
+                    {
+                        warnings.Add("单元格比较条件格式缺少 operator/formula，已忽略。");
+                        continue;
+                    }
+                    int dxfId = (int)AttrDouble(ruleEl, "dxfId", -1);
+                    if (dxfId < 0 || dxfId >= styles.Dxfs.Count)
+                    {
+                        warnings.Add("条件格式引用的差异样式（dxf）无效，已忽略。");
+                        continue;
+                    }
+                    var dxf = styles.Dxfs[dxfId];
+                    if (dxf.Fill is null && dxf.FontColor is null)
+                    {
+                        warnings.Add("条件格式差异样式无填充/字体颜色，已忽略。");
+                        continue;
+                    }
+                    sheet.ConditionalFormats.Add(new ConditionalFormatRule(
+                        ConditionalFormatKind.CellIs, ranges, op, formulas,
+                        dxf.Fill, dxf.FontColor, Array.Empty<ColorScaleStop>()));
+                }
+                else if (type == "colorScale")
+                {
+                    var cs = ruleEl.Element(X + "colorScale");
+                    var cfvos = cs?.Elements(X + "cfvo").ToList() ?? new List<XElement>();
+                    var colors = cs?.Elements(X + "color").Select(ParseColor).ToList() ?? new List<PdfColor?>();
+                    if (cfvos.Count < 2 || colors.Count != cfvos.Count || colors.Any(c => c is null))
+                    {
+                        warnings.Add("颜色刻度条件格式不完整或使用主题色，已忽略。");
+                        continue;
+                    }
+                    var stops = new List<ColorScaleStop>();
+                    bool ok = true;
+                    for (int i = 0; i < cfvos.Count; i++)
+                    {
+                        string cfvoType = Attr(cfvos[i], "type") ?? "min";
+                        if (cfvoType is not ("min" or "max" or "num" or "percent" or "percentile"))
+                        {
+                            warnings.Add($"颜色刻度阈值类型 {cfvoType} 暂不支持，已忽略该规则。");
+                            ok = false;
+                            break;
+                        }
+                        stops.Add(new ColorScaleStop(cfvoType, AttrDouble(cfvos[i], "val"), colors[i]!.Value));
+                    }
+                    if (!ok) continue;
+                    sheet.ConditionalFormats.Add(new ConditionalFormatRule(
+                        ConditionalFormatKind.ColorScale, ranges, null, Array.Empty<string>(),
+                        null, null, stops));
+                }
+                else
+                {
+                    warnings.Add($"条件格式规则类型 {type} 暂不支持，已忽略。");
+                }
+            }
+        }
+    }
+
+    private static List<MergedRange> ParseSqRef(string sqref)
+    {
+        var result = new List<MergedRange>();
+        foreach (string token in sqref.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (TryParseRange(token, out int r1, out int r2, out int c1, out int c2))
+                result.Add(new MergedRange(r1, r2, c1, c2));
+        }
+        return result;
     }
 
     private static CellModel ParseCell(XElement cellEl, int row, int col, StyleTable styles,
@@ -582,6 +873,12 @@ internal static class XlsxParser
         string[] parts = reference.Split('!');
         string range = parts[^1].Replace("$", string.Empty);
         string[] ends = range.Split(':');
+        if (ends.Length == 1)
+        {
+            if (!TryParseCellRef(ends[0], out r1, out c1)) return false;
+            r2 = r1; c2 = c1;
+            return true;
+        }
         if (ends.Length != 2) return false;
         if (!TryParseCellRef(ends[0], out r1, out c1) || !TryParseCellRef(ends[1], out r2, out c2))
             return false;

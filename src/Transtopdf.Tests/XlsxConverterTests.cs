@@ -6,18 +6,19 @@ using Xunit;
 namespace Transtopdf.Tests;
 
 /// <summary>
-/// 阶段 3.1 XLSX 解析与网格布局测试：工作表顺序/隐藏、单元格类型与共享字符串富文本、
+/// 阶段 3.1–3.3 XLSX 解析与布局测试：工作表顺序/隐藏、单元格类型与共享字符串富文本、
 /// 样式表（fillId 0/1 保留、边框/字体/对齐/换行）、列宽行高公式与 PDF 坐标、
-/// 合并单元格、隐藏行列、分页与缩放、打印区域、基础数字格式及安全上限。
+/// 合并单元格、分页与缩放、打印区域/打印标题/页眉页脚、数字格式、图片锚点与条件格式及安全上限。
 /// </summary>
 [Collection("Pdfium")]
 public sealed class XlsxConverterTests
 {
     private const string X = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 
-    private static string Styles(string fonts, string fills, string borders, string cellXfs, string numFmts = "")
+    private static string Styles(string fonts, string fills, string borders, string cellXfs,
+        string numFmts = "", string dxfs = "")
         => "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>" +
-           $"<styleSheet xmlns=\"{X}\">{numFmts}{fonts}{fills}{borders}{cellXfs}</styleSheet>";
+           $"<styleSheet xmlns=\"{X}\">{numFmts}{fonts}{fills}{borders}{cellXfs}{dxfs}</styleSheet>";
 
     private static string DefaultFonts(string name = "Arial", double size = 11)
         => $"<fonts count=\"1\"><font><sz val=\"{size}\"/><name val=\"{name}\"/></font></fonts>";
@@ -550,6 +551,248 @@ public sealed class XlsxConverterTests
         Assert.Equal(vertical[0].X, vertical[1].X, 2);
         Assert.True(vertical[0].BaselineY > vertical[1].BaselineY + 8, "90° 竖排应自上而下堆叠。");
         Assert.Contains(warnings.Items, w => w.Contains("竖排近似"));
+    }
+
+    // ---------------- 3.3 图片、条件格式与绘图对象 ----------------
+
+    private static string PicXml(string embed = "rId1", string srcRect = "", string name = "Logo")
+        => "<xdr:pic><xdr:nvPicPr>" +
+           $"<xdr:cNvPr id=\"2\" name=\"{name}\"/><xdr:cNvPicPr/></xdr:nvPicPr>" +
+           $"<xdr:blipFill><a:blip r:embed=\"{embed}\"/>{srcRect}<a:stretch><a:fillRect/></a:stretch></xdr:blipFill>" +
+           "<xdr:spPr/></xdr:pic><xdr:clientData/>";
+
+    private static string Marker(int col, int row, int colOffEmu = 0, int rowOffEmu = 0)
+        => $"<xdr:from><xdr:col>{col}</xdr:col><xdr:colOff>{colOffEmu}</xdr:colOff>" +
+           $"<xdr:row>{row}</xdr:row><xdr:rowOff>{rowOffEmu}</xdr:rowOff></xdr:from>";
+
+    [Fact]
+    public void Parse_DrawingAnchors_AllThreeKindsAndCrop()
+    {
+        string drawing =
+            "<xdr:twoCellAnchor>" + Marker(1, 1, 0, 63500) +
+            "<xdr:to><xdr:col>3</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>3</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>" +
+            PicXml(srcRect: "<a:srcRect l=\"10000\" t=\"0\" r=\"20000\" b=\"5000\"/>") +
+            "</xdr:twoCellAnchor>" +
+            "<xdr:oneCellAnchor>" + Marker(0, 4) +
+            "<xdr:ext cx=\"1270000\" cy=\"635000\"/>" +
+            PicXml(name: "OneCell") +
+            "</xdr:oneCellAnchor>" +
+            "<xdr:absoluteAnchor>" +
+            "<xdr:pos x=\"2540000\" y=\"1270000\"/><xdr:ext cx=\"635000\" cy=\"635000\"/>" +
+            PicXml(name: "Abs") +
+            "</xdr:absoluteAnchor>";
+        string sheetXml = "<sheetFormatPr defaultColWidth=\"8.43\" defaultRowHeight=\"15\"/>" +
+            SheetData(Row(1, TextCell("A1", "图"))) + "<drawing r:id=\"rId1\"/>";
+
+        using var xlsx = RawXlsx.Build(sheetXml, new RawXlsxOptions(
+            DrawingXml: drawing, ImageBytes: ImageConversionTests.MakeRgbPng(8, 8)));
+        var (model, _, _) = ParseAndLayout(xlsx);
+        var drawings = model.Sheets[0].Drawings;
+        Assert.Equal(3, drawings.Count);
+
+        var two = drawings[0];
+        Assert.Equal(DrawingAnchorKind.TwoCell, two.Kind);
+        Assert.Equal((1, 1, 3, 3), (two.FromCol, two.FromRow, two.ToCol, two.ToRow));
+        Assert.Equal(5, two.FromRowOffsetPt, 2);
+        var crop = Assert.NotNull(two.Crop);
+        Assert.Equal(0.1, crop.Left, 4);
+        Assert.Equal(0.2, crop.Right, 4);
+        Assert.Equal(0.05, crop.Bottom, 4);
+        Assert.Equal("Logo", two.Name);
+
+        var one = drawings[1];
+        Assert.Equal(DrawingAnchorKind.OneCell, one.Kind);
+        Assert.Equal(100, one.WidthPt, 2);
+        Assert.Equal(50, one.HeightPt, 2);
+        Assert.Null(one.Crop);
+
+        var abs = drawings[2];
+        Assert.Equal(DrawingAnchorKind.Absolute, abs.Kind);
+        Assert.Equal(200, abs.PosXPt, 2);
+        Assert.Equal(100, abs.PosYPt, 2);
+        Assert.Equal(50, abs.WidthPt, 2);
+    }
+
+    [Fact]
+    public void Layout_Images_PlaceAtCellOffsetsWithScaleAndCrop()
+    {
+        string drawing =
+            "<xdr:twoCellAnchor>" + Marker(1, 1) +
+            "<xdr:to><xdr:col>3</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>3</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>" +
+            PicXml(srcRect: "<a:srcRect l=\"5000\" r=\"5000\"/>") +
+            "</xdr:twoCellAnchor>";
+        string sheetXml =
+            "<sheetFormatPr defaultColWidth=\"8.43\" defaultRowHeight=\"15\"/>" +
+            "<pageMargins left=\"0.7\" right=\"0.7\" top=\"0.75\" bottom=\"0.75\"/>" +
+            "<pageSetup paperSize=\"9\" scale=\"125\"/>" +
+            SheetData(Row(1, TextCell("A1", "网格"))) + "<drawing r:id=\"rId1\"/>";
+
+        using var xlsx = RawXlsx.Build(sheetXml, new RawXlsxOptions(
+            DrawingXml: drawing, ImageBytes: ImageConversionTests.MakeRgbPng(8, 8)));
+        var (_, pages, _) = ParseAndLayout(xlsx);
+        var image = Assert.Single(pages[0].Commands.OfType<DrawImageCommand>());
+        // B2(48,15) 到 D4(144,45) 相对打印区域，缩放 125%
+        double expectedLeft = 0.7 * 72 + 48 * 1.25;
+        double expectedTop = 841.89 - 0.75 * 72 - 15 * 1.25;
+        Assert.Equal(expectedLeft, image.X, 2);
+        Assert.Equal(expectedTop - 30 * 1.25, image.Y, 2);
+        Assert.Equal(96 * 1.25, image.Width, 2);
+        Assert.Equal(30 * 1.25, image.Height, 2);
+        var crop = Assert.NotNull(image.Crop);
+        Assert.Equal(0.05, crop.Left, 4);
+        Assert.Equal(0.05, crop.Right, 4);
+    }
+
+    [Fact]
+    public void Layout_ImageUnsupportedFormat_RespectsFallbackPolicy()
+    {
+        string drawing =
+            "<xdr:oneCellAnchor>" + Marker(0, 0) + "<xdr:ext cx=\"635000\" cy=\"635000\"/>" +
+            PicXml() + "</xdr:oneCellAnchor>";
+        string sheetXml = "<sheetFormatPr defaultColWidth=\"8.43\" defaultRowHeight=\"15\"/>" +
+            SheetData(Row(1, TextCell("A1", "图"))) + "<drawing r:id=\"rId1\"/>";
+
+        using var xlsx = RawXlsx.Build(sheetXml, new RawXlsxOptions(
+            DrawingXml: drawing, ImageBytes: Encoding.ASCII.GetBytes("not a valid image")));
+        var (_, pages, warnings) = ParseAndLayout(xlsx);
+        Assert.Empty(pages[0].Commands.OfType<DrawImageCommand>());
+        Assert.Contains(warnings.Items, w => w.Contains("图片格式不支持"));
+
+        xlsx.Position = 0;
+        var throwing = new ConversionOptions { ImageFallback = ImageFallbackPolicy.Throw };
+        Assert.Throws<ConversionException>(() => ParseAndLayout(xlsx, throwing));
+    }
+
+    [Fact]
+    public void Parse_DrawingUnsupportedObjects_WarnAndSkip()
+    {
+        string drawing =
+            "<xdr:twoCellAnchor>" + Marker(0, 0) +
+            "<xdr:to><xdr:col>2</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>2</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>" +
+            "<xdr:sp><xdr:nvSpPr><xdr:cNvPr id=\"2\" name=\"TextBox\"/><xdr:cNvSpPr/></xdr:nvSpPr>" +
+            "<xdr:spPr/><xdr:txBody><a:bodyPr/><a:p><a:r><a:t>文本框</a:t></a:r></a:p></xdr:txBody></xdr:sp>" +
+            "</xdr:twoCellAnchor>" +
+            "<xdr:twoCellAnchor>" + Marker(0, 3) +
+            "<xdr:to><xdr:col>2</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>5</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>" +
+            "<xdr:graphicFrame><xdr:nvGraphicFramePr><xdr:cNvPr id=\"3\" name=\"Chart\"/>" +
+            "<xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr>" +
+            "<xdr:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/></xdr:xfrm>" +
+            "<a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"/></a:graphic>" +
+            "</xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor>";
+        string sheetXml = "<sheetFormatPr defaultColWidth=\"8.43\" defaultRowHeight=\"15\"/>" +
+            SheetData(Row(1, TextCell("A1", "占位"))) + "<drawing r:id=\"rId1\"/>";
+
+        using var xlsx = RawXlsx.Build(sheetXml, new RawXlsxOptions(DrawingXml: drawing));
+        var (model, pages, warnings) = ParseAndLayout(xlsx);
+        Assert.Empty(model.Sheets[0].Drawings);
+        Assert.Empty(pages[0].Commands.OfType<DrawImageCommand>());
+        Assert.Contains(warnings.Items, w => w.Contains("形状/文本框暂不支持"));
+        Assert.Contains(warnings.Items, w => w.Contains("图表暂不支持"));
+    }
+
+    [Fact]
+    public void ConditionalFormatting_CellIs_AppliesFillAndFontColor()
+    {
+        string dxfs = "<dxfs count=\"1\"><dxf><font><color rgb=\"FF9C0006\"/></font>" +
+            "<fill><patternFill patternType=\"solid\"><bgColor rgb=\"FFFFC7CE\"/></patternFill></fill></dxf></dxfs>";
+        string styles = Styles(DefaultFonts(), DefaultFills(), DefaultBorders(),
+            CellXfs("<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/>"), dxfs: dxfs);
+        string sheetXml =
+            "<sheetFormatPr defaultColWidth=\"8.43\" defaultRowHeight=\"15\"/>" +
+            SheetData(
+                Row(1, NumberCell("A1", "50"), NumberCell("B1", "150"), NumberCell("C1", "250")),
+                Row(2, NumberCell("A2", "-10"), NumberCell("B2", "100"), NumberCell("C2", "0"))) +
+            "<conditionalFormatting sqref=\"A1:C2\">" +
+            "<cfRule type=\"cellIs\" dxfId=\"0\" priority=\"1\" operator=\"greaterThan\"><formula>100</formula></cfRule>" +
+            "</conditionalFormatting>";
+
+        using var xlsx = RawXlsx.Build(sheetXml, new RawXlsxOptions(StylesXml: styles));
+        var (model, pages, _) = ParseAndLayout(xlsx);
+        Assert.Single(model.Sheets[0].ConditionalFormats);
+        var fills = pages[0].Commands.OfType<DrawRectangleCommand>()
+            .Where(c => c.Fill == new PdfColor(0xFF, 0xC7, 0xCE)).ToList();
+        Assert.Equal(2, fills.Count);
+        var redTexts = pages[0].Commands.OfType<DrawTextCommand>()
+            .Where(t => t.Color == new PdfColor(0x9C, 0x00, 0x06)).ToList();
+        Assert.Equal(2, redTexts.Count);
+        Assert.Equal(new PdfColor(0xFF, 0xC7, 0xCE), fills[0].Fill!.Value);
+    }
+
+    [Fact]
+    public void ConditionalFormatting_CellIs_BetweenAndCellReferenceFormula()
+    {
+        string dxfs = "<dxfs count=\"1\"><dxf><fill><patternFill patternType=\"solid\">" +
+            "<bgColor rgb=\"FFD9E1F2\"/></patternFill></fill></dxf></dxfs>";
+        string styles = Styles(DefaultFonts(), DefaultFills(), DefaultBorders(),
+            CellXfs("<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/>"), dxfs: dxfs);
+        string sheetXml =
+            "<sheetFormatPr defaultColWidth=\"8.43\" defaultRowHeight=\"15\"/>" +
+            SheetData(
+                Row(1, NumberCell("A1", "15"), NumberCell("B1", "200"), NumberCell("D1", "120")),
+                Row(2, NumberCell("A2", "25"), NumberCell("B2", "50"))) +
+            "<conditionalFormatting sqref=\"A1:A2\">" +
+            "<cfRule type=\"cellIs\" dxfId=\"0\" priority=\"1\" operator=\"between\"><formula>10</formula><formula>20</formula></cfRule>" +
+            "</conditionalFormatting>" +
+            "<conditionalFormatting sqref=\"B1:B2\">" +
+            "<cfRule type=\"cellIs\" dxfId=\"0\" priority=\"2\" operator=\"greaterThan\"><formula>$D$1</formula></cfRule>" +
+            "</conditionalFormatting>";
+
+        using var xlsx = RawXlsx.Build(sheetXml, new RawXlsxOptions(StylesXml: styles));
+        var (_, pages, _) = ParseAndLayout(xlsx);
+        var fills = pages[0].Commands.OfType<DrawRectangleCommand>()
+            .Where(c => c.Fill == new PdfColor(0xD9, 0xE1, 0xF2)).ToList();
+        Assert.Equal(2, fills.Count); // A1(between) 与 B1(>D1=120)
+    }
+
+    [Fact]
+    public void ConditionalFormatting_ColorScale_InterpolatesFill()
+    {
+        string styles = Styles(DefaultFonts(), DefaultFills(), DefaultBorders(),
+            CellXfs("<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/>"));
+        string sheetXml =
+            "<sheetFormatPr defaultColWidth=\"8.43\" defaultRowHeight=\"15\"/>" +
+            "<cols><col min=\"1\" max=\"1\" width=\"12\" customWidth=\"1\"/></cols>" +
+            SheetData(
+                Row(1, NumberCell("A1", "0")),
+                Row(2, NumberCell("A2", "25")),
+                Row(3, NumberCell("A3", "50")),
+                Row(4, NumberCell("A4", "100"))) +
+            "<conditionalFormatting sqref=\"A1:A4\"><cfRule type=\"colorScale\" priority=\"1\">" +
+            "<colorScale><cfvo type=\"min\"/><cfvo type=\"num\" val=\"50\"/><cfvo type=\"max\"/>" +
+            "<color rgb=\"FFF8696B\"/><color rgb=\"FFFFEB84\"/><color rgb=\"FF63BE7B\"/></colorScale>" +
+            "</cfRule></conditionalFormatting>";
+
+        using var xlsx = RawXlsx.Build(sheetXml, new RawXlsxOptions(StylesXml: styles));
+        var (_, pages, _) = ParseAndLayout(xlsx);
+        var fills = pages[0].Commands.OfType<DrawRectangleCommand>()
+            .Where(c => c.Fill.HasValue).Select(c => c.Fill!.Value).ToList();
+        Assert.Equal(4, fills.Count);
+        Assert.Contains(new PdfColor(0xF8, 0x69, 0x6B), fills);
+        Assert.Contains(new PdfColor(0xFF, 0xEB, 0x84), fills);
+        Assert.Contains(new PdfColor(0x63, 0xBE, 0x7B), fills);
+        // 25 在 0(F8696B) 与 50(FFEB84) 中间：R=(248+255)/2=251.5→252, G=170, B=(107+132)/2=119.5→120
+        Assert.Contains(new PdfColor(252, 170, 120), fills);
+    }
+
+    [Fact]
+    public void ConditionalFormatting_UnsupportedTypeAndBadDxf_WarnAndIgnore()
+    {
+        string styles = Styles(DefaultFonts(), DefaultFills(), DefaultBorders(),
+            CellXfs("<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/>"));
+        string sheetXml =
+            "<sheetFormatPr defaultColWidth=\"8.43\" defaultRowHeight=\"15\"/>" +
+            SheetData(Row(1, NumberCell("A1", "100"))) +
+            "<conditionalFormatting sqref=\"A1\">" +
+            "<cfRule type=\"dataBar\" priority=\"1\"><dataBar><cfvo type=\"min\"/><cfvo type=\"max\"/></dataBar></cfRule>" +
+            "<cfRule type=\"cellIs\" dxfId=\"5\" priority=\"2\" operator=\"greaterThan\"><formula>10</formula></cfRule>" +
+            "</conditionalFormatting>";
+
+        using var xlsx = RawXlsx.Build(sheetXml, new RawXlsxOptions(StylesXml: styles));
+        var (model, pages, warnings) = ParseAndLayout(xlsx);
+        Assert.Empty(model.Sheets[0].ConditionalFormats);
+        Assert.DoesNotContain(pages[0].Commands.OfType<DrawRectangleCommand>(), c => c.Fill.HasValue);
+        Assert.Contains(warnings.Items, w => w.Contains("dataBar 暂不支持"));
+        Assert.Contains(warnings.Items, w => w.Contains("差异样式（dxf）无效"));
     }
 
     [Fact]

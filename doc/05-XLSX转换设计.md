@@ -2,7 +2,7 @@
 
 本文档定义 XLSX → PDF 的分层、数据模型、网格分页与数字格式边界、对象范围与公开 API 契约。OOXML 元素映射与硬事实见 `.ai/modules/xlsx.md`，PDF 输出与字体裁剪细节见 `.ai/modules/pdf-backend.md`。
 
-状态：2026-12-28 起草（D15 启动阶段 3 设计）；**3.1、3.2 已实现并验证**（`Transtopdf.Xlsx`、`XlsxConverter`、`NumberFormatter`，X1–X2 视觉基线，167/167 测试通过）。公开 API 与项目结构已于 2026-12-28 经用户确认落地，3.3 按下方范围推进。
+状态：2026-12-28 起草（D15 启动阶段 3 设计）；**3.1–3.3 已实现并验证**（`Transtopdf.Xlsx`、`XlsxConverter`、`NumberFormatter`，X1–X3 视觉基线，176/176 测试通过）；按 D17「90% 常见场景」标准收口，剩余低频项见 `PROGRESS.md`「未来扩展（XLSX）」。
 
 ---
 
@@ -38,7 +38,8 @@ xlsx (ZIP/OOXML)
 | `CellStyleModel` | 由 `cellXfs` 解析：`NumberFormat`（格式代码或内置 ID）、字体（族、字号、粗斜下划线删除线、颜色）、填充（`PdfColor`）、边框（四边 + 对角、线宽/颜色/线型）、对齐（水平/垂直/`wrapText`/`shrinkToFit`/`indent`/`textRotation`） |
 | `PageSetupModel` | 纸张尺寸（`paperSize` → pt）、方向、`scale`（%）、`fitToWidth`/`fitToHeight`（配合 `sheetPr/pageSetUpPr@fitToPage`）、`pageOrder`（先列后行/先行后列）、页边距（左右上下/页眉页脚，英寸 → pt）、`printOptions`（网格线、行列标题、水平/垂直居中）、`headerFooter`（奇偶/首页）、分页符列表 |
 | `MergedRange` | 左上/右下行列；内容只取左上角单元格，其余格跳过，边框按区域合并后绘制 |
-| `DrawingAnchorModel` | 单元格图片锚点：`TwoCell`（起止单元格 + 偏移）、`OneCell`/`Absolute`（单元格 + 尺寸）、图片 part 引用、名称 |
+| `DrawingAnchorModel` | 单元格图片锚点：`TwoCell`（起止单元格 0 起坐标 + 偏移 pt）、`OneCell`/`Absolute`（单元格或工作表坐标 + 尺寸）、`PdfImageSource` + `ImageCrop`、名称 |
+| `ConditionalFormatRule` / `DxfStyle` | 条件格式规则：区域列表、`cellIs`（运算符 + 阈值公式 + dxf 填充/字体色）、`colorScale`（`ColorScaleStop` 档位与 RGB 颜色）；`DxfStyle` 来自 `styles.xml` 的 `dxfs` |
 | `NumberFormatSpec` | 解析后的格式规则（正/负/零/文本段、占位符、字面量、日期时间标记、千分位、百分比、缩放系数），供 `NumberFormatter` 使用 |
 | `StyleTable` | 去重后的字体/填充/边框/数字格式表，供布局引擎快速查询 |
 
@@ -67,7 +68,9 @@ IR 类型全部 `internal`，不暴露到公开 API。
 | 公式 | 只读取 `<v>` 缓存值渲染；无缓存值（未计算文件）按空单元格处理并告警一次；不实现公式求值引擎；共享/数组公式同样仅取缓存值 |
 | 页眉页脚 | `oddHeader`/`oddFooter`（`even`/`first` 视设置）按 `&L/&C/&R` 三段解析，替换 `&P` 当前页、`&N` 总页数、`&D`/`&T` 日期时间、`&F` 文件名、`&A` 表名、`&&` 转义；字号默认 8–9pt 小号，按页边距位置绘制 |
 | 网格线与标题 | `printOptions@gridLines="1"` 打印单元格网格线（浅灰 0.5pt）；`headings="1"` 打印列标 A/B/C 与行号；`horizontalCentered`/`verticalCentered` 内容在页内居中 |
-| 图片与图表 | `xl/drawings/*` 的 `xdr:twoCellAnchor`/`oneCellAnchor`/`absoluteAnchor` 解析 `xdr:pic`，按锚点计算矩形（跨页时落在起始页并告警或按页裁剪）；JPEG/PNG 透传，其余按 `ConversionOptions.ImageFallback`；图表（`c:chart`）、形状（`xdr:sp`）、文本框（`xdr:txBody`）占位 + 告警（二期） |
+| 图片与图表 | `xl/drawings/*` 的 `xdr:twoCellAnchor`/`oneCellAnchor`/`absoluteAnchor` 解析 `xdr:pic`，按锚点计算矩形（`from`/`to` 的 `col/colOff/row/rowOff` 与 `pos`/`ext` 为子元素，EMU÷12700）、`a:srcRect` 千分比裁剪；图片在单元格之上绘制，锚点参与已用范围扩展；JPEG/PNG 透传，其余按 `ConversionOptions.ImageFallback`（`Throw` 抛错，其余告警跳过）；跨分页边界整幅绘制并告警；图表（`c:chart`）、形状/文本框（`xdr:sp`）、组合/连接符（`xdr:grpSp`/`xdr:cxnSp`）告警跳过（未来扩展 X1/X4） |
+| 条件格式 | `x:conditionalFormatting@sqref` + `cfRule`：`cellIs`（`greaterThan`/`lessThan`/`greaterThanOrEqual`/`lessThanOrEqual`/`equal`/`notEqual`/`between`/`notBetween`，阈值支持数值字面量与单元格引用如 `$D$1`，仅数值单元格）按 `dxfId` 覆盖填充色（`dxfs/dxf/fill/patternFill/bgColor`）与字体颜色；`colorScale` 2/3 档色阶（`cfvo` 支持 `min`/`max`/`num`/`percent`/`percentile`，RGB 颜色线性插值）；其他规则类型与主题色/非法 dxf 告警忽略（未来扩展 X2） |
+| 富文本 | `sharedStrings`/`inlineStr` 的 `x:r` 片段按文档顺序拼为纯文本（保留 `xml:space` 空白），不保留逐段颜色/字体（未来扩展 X3） |
 | 字形收集 | 与 DOCX 相同：每次 `DrawText` 累加实际 glyph ID 到 `(fontFace, style)` 集合，写入器统一子集化 |
 
 ## 5. 阶段 3 对象范围
@@ -76,9 +79,9 @@ IR 类型全部 `internal`，不暴露到公开 API。
 
 **3.2（数字格式与打印设置补强）— 已实现**：`NumberFormatter` 完整 `numFmt` 代码与内置 ID 0–49；日期/时间/科学计数/货币/文本/四段式与颜色段；`printTitles` 重复标题行列；`rowBreaks`/`colBreaks`；`headerFooter` 与 `&P`/`&N` 等代码；`printOptions` 的 `headings`、`horizontalCentered`/`verticalCentered`；`shrinkToFit`、数字不足显示 `###`、缩进、旋转 0/90/-90（逐字竖排近似）；X2 视觉样本（2 页）。
 
-**3.3（XLSX 增强）**：单元格图片（三种锚点、裁剪）、条件格式基础规则（`cellIs`/`colorScale` 填充近似）、富文本取纯文本（或保留颜色，视样本）、图表/形状/文本框占位告警；X1–Xn 视觉基线。
+**3.3（XLSX 增强）— 已实现**：单元格图片（`twoCellAnchor`/`oneCellAnchor`/`absoluteAnchor` + `a:srcRect` 裁剪，JPEG/PNG 透传，`ImageFallbackPolicy` 兜底，锚点扩展已用范围）、条件格式基础规则（`cellIs` 数值比较 + 字体/填充覆盖、`colorScale` 2/3 档插值）、富文本取纯文本、`xdr:sp`/图表/组合告警跳过；X3 视觉样本（1 页）。
 
-**二期/未来扩展**：图表绘制（柱/折线/饼）、数据透视表（取缓存单元格值）、公式求值引擎（重算无缓存值的公式）、富文本逐段着色、条件格式全集、切片器/迷你图、宏与外部数据连接（不做）。
+**二期/未来扩展**：图表绘制（柱/折线/饼）、数据透视表（取缓存单元格值）、公式求值引擎（重算无缓存值的公式）、富文本逐段着色、条件格式全集（dataBar/iconSet/top10/expression/containsText）、绘图形状与文本框、批注、切片器/迷你图；详见 `PROGRESS.md`「未来扩展（XLSX）」X1–X7。
 
 **降级/占位**：图表、形状、文本框、迷你图、条件格式复杂规则、错误值原样输出、未计算公式按空值告警。
 

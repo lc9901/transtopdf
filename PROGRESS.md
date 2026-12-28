@@ -7,13 +7,17 @@
 | 阶段 0：规则与工程底座 | **已完成** | `.ai/` 规则、同步脚本、README、`doc/` 三份文档、`src/` 六项目骨架齐备；`SourceLink 8.0.0` 下 6 项目 `dotnet build -c Release` 全部成功（2 条无 Git 仓库警告属预期） |
 | 阶段 1：DOCX → PDF 可用 | **已完成（功能封版）** | 1.1–1.11 已落地（文本样式/表格与行拆分/页眉页脚/编号/插图/超链接书签/文本框与浮动/脚注尾注/分栏/文字环绕层序/文档网格/CFF 子集/表格行拆分）；S1–S11 合成样本基线、111/111 测试通过；真实 Word 样本基线与剩余增强项转入「未来扩展（DOCX）」（D15，2026-12-28 用户决定） |
 | 阶段 2：PPTX → PDF | **常见内容已完成（D16）** | 2.1 基础渲染 + 2.2 主题/母版/版式继承 + 2.3a 表格 (`a:tbl`) 与组合 (`p:grpSp`) 均落地；`PptxConverter`、`Transtopdf.Pptx`、P1–P3 视觉基线，146/146 测试通过；剩余低频项列于「未来扩展（PPTX）」P1–P11，不再占用本轮排期 |
-| 阶段 3：XLSX → PDF | **进行中（3.1、3.2 已完成）** | 3.1 落地 `Transtopdf.Xlsx`、`XlsxConverter`、解析与网格布局/基础分页；3.2 落地 `NumberFormatter` 完整数字格式（日期/时间/货币/科学计数/四段式/内置 ID）、打印标题行列、手动分页符、页眉页脚、`headings` 与居中、`shrinkToFit`/`###`/缩进/旋转；X1–X2 视觉基线，167/167 测试通过；下一步 3.3（图片/条件格式） |
+| 阶段 3：XLSX → PDF | **常见内容已完成（D17）** | 3.1–3.3 全部落地：`Transtopdf.Xlsx`、`XlsxConverter`、`XlsxParser`/`XlsxLayoutEngine`/`NumberFormatter`；网格/样式/合并/打印设置/完整数字格式/打印标题/页眉页脚/图片（三锚点与裁剪）/条件格式（`cellIs`/`colorScale`）/富文本纯文本；X1–X3 视觉基线，176/176 测试通过；剩余低频项见「未来扩展（XLSX）」 |
 
 ## 下一步
 
-1. 阶段 3.3（XLSX 增强）：单元格图片锚点（`twoCellAnchor`/`oneCellAnchor`/`absoluteAnchor` 与裁剪）、条件格式基础规则（`cellIs`/`colorScale` 填充近似）、富文本逐段颜色或取纯文本、图表/形状/文本框占位告警；X1–Xn 视觉基线。
-2. （3.2 已完成）`NumberFormatter`、打印标题行列、`rowBreaks`/`colBreaks`、`headerFooter`、`printOptions`（`headings`/居中）、`shrinkToFit`/`###`/缩进/旋转均已落地；`XlsxConverterTests` 19 项、X2 视觉样本 2 页基线已入库。
-3. （3.1 已完成）`Transtopdf.Xlsx` + `XlsxConverter` + `XlsxParser`/`XlsxLayoutEngine` + `RawXlsx`/`XlsxConverterTests`/X1 基线均已落地；`scale`、`fitToPage`/`fitToWidth`/`fitToHeight`、`pageOrder`、`printArea`、打印网格线、隐藏行列、合并单元格、基础数字格式在 3.1 提前实现。
+1. 阶段 3 常见内容已按 D17 收口：三个格式（DOCX 1.1–1.11、PPTX 2.1–2.3a、XLSX 3.1–3.3）均完成，无排期内的下一阶段。如继续投入，候选顺序：
+   - a) **真实样本验收**：拿到真实 docx/pptx/xlsx 样本后替换合成样本并重生成 `tests/baselines/`（D14 逐张人工核对），按真实差异补「未来扩展」（DOCX E1–E12 / PPTX P1–P11 / XLSX X1–Xn）；
+   - b) **TTC 非 0 face 专项**：修 `PdfWriter.WriteFontObjects` 的 RETAIN_GIDS 校验与子集 cmap 不一致（真机宋体/Calibri 常用，优先级高）；
+   - c) **XLSX 扩展项**：`c:chart` 真实绘制、条件格式 dataBar/iconSet、富文本逐段着色（见「未来扩展（XLSX）」）。
+2. 阶段 3.3（已完成）：`Model` 增 `DrawingAnchorModel`/`ConditionalFormatRule`/`DxfStyle`；`XlsxParser` 增 `ParseDrawings`（三锚点 + `a:srcRect` + `ImageFallbackPolicy`）、`ParseConditionalFormats`（`cellIs`/`colorScale`）与 `dxfs` 解析；`XlsxLayoutEngine` 增 `DrawImages`/`BuildConditionals`/`ApplyConditionalStyle`；测试 8 项、X3 视觉样本。
+3. （3.2 已完成）`NumberFormatter`、打印标题行列、`rowBreaks`/`colBreaks`、`headerFooter`、`printOptions`（`headings`/居中）、`shrinkToFit`/`###`/缩进/旋转均已落地；`XlsxConverterTests` 19 项、X2 视觉样本 2 页基线已入库。
+4. （3.1 已完成）`Transtopdf.Xlsx` + `XlsxConverter` + `XlsxParser`/`XlsxLayoutEngine` + `RawXlsx`/`XlsxConverterTests`/X1 基线均已落地；`scale`、`fitToPage`/`fitToWidth`/`fitToHeight`、`pageOrder`、`printArea`、打印网格线、隐藏行列、合并单元格、基础数字格式在 3.1 提前实现。
 
 （原 DOCX 遗留项已整理到下方「未来扩展（DOCX）」，不再占用当前排期。）
 
@@ -54,6 +58,20 @@
 | P10 | 动画与切换 | `p:timing`/`p:transition` 忽略（PDF 静态输出） |
 | P11 | 真实 PPTX 样本基线 | P1–P3 为 `RawPptx` 确定性合成样本（P1/P2/P3 已入库）；取得真实 PowerPoint 文件后替换并重生成基线（D14 流程不变，需逐张人工核对） |
 
+## 未来扩展（XLSX，2026-12-28 按 D17 转入）
+
+按用户「把 90% 文档需要处理的情况处理了就行」标准，3.1–3.3 已覆盖常见工作簿主链路，以下低频/高成本项暂不排期：
+
+| 编号 | 方向 | 当前状态与后续做法 |
+|---|---|---|
+| X1 | 图表真实绘制 | `xdr:graphicFrame` 中的 `c:chart`（柱/折线/饼等）当前告警跳过；需独立图表数据解析与绘图（与 PPTX P5 同源） |
+| X2 | 条件格式全集 | 目前仅 `cellIs`（数值比较，阈值支持数值字面量与单元格引用）与 `colorScale`（3 档色阶、RGB 颜色）；`dataBar`/`iconSet`/`top10`/`expression`/`containsText` 等告警忽略 |
+| X3 | 富文本逐段着色/字体 | 共享字符串与 `inlineStr` 富文本当前按顺序拼为纯文本（保留 `xml:space` 空格）；逐段颜色/粗斜体/字号需扩展 `CellModel` 为 run 列表并改布局 |
+| X4 | 绘图形状与文本框 | `xdr:sp`（含 `xdr:txBody` 文本框）、`xdr:grpSp`、`xdr:cxnSp` 当前告警跳过；需 DrawingML 形状/文本复用 PPTX 侧能力 |
+| X5 | 单元格批注/数据透视表/迷你图 | 批注不导出；数据透视表仅取缓存单元格值；迷你图（`x14:sparkline`）忽略 |
+| X6 | 真实 XLSX 样本基线 | X1–X3 为 `RawXlsx` 确定性合成样本；取得真实 Excel/WPS 文件后替换并重生成 `tests/baselines/`（D14 流程不变，需逐张人工核对） |
+| X7 | 图片与打印细节补强 | 图片仅 JPEG/PNG（其他走 `ImageFallbackPolicy`）；`absoluteAnchor` 在非 A1 起点打印区域跳过；图片跨分页边界整幅绘制并告警（Core IR 无裁剪路径）；非 RGB（主题色/索引色）条件格式颜色忽略；90°/-90° 文本旋转为逐字竖排近似 |
+
 ## 变更记录
 
 - 2026-12-27：完成 `.ai/rules.md`（裁剪自 `pderreader_web/.ai`，剔除前端与旧项目专属规则，新增本项目红线、字体裁剪硬指标、许可红线、分层架构约束）。
@@ -84,6 +102,7 @@
 - 2026-12-28：阶段 2.3a 落地 PPTX 表格与组合（D16 常见项收尾）：①`Model` 增 `GroupNode`（`chOff`/`chExt` 子坐标变换）、`TableNode`/`TableRow`/`TableCell`/`TableBorders`（列宽、行高、合并跨度、边框、内边距、锚点）。②`PptxParser` 增 `ParseGroup`（递归解析 `sp`/`pic`/`cxnSp`/`grpSp`/`graphicFrame`）、`ParseGraphicFrame` 与 `ParseTable`（`tblGrid`/`tr`/`tc`、`gridSpan`/`rowSpan`/`hMerge`/`vMerge`、单元格 `tcPr` 填充与四边边框回落表级 `tblPr`、内边距与垂直锚点、单元格文本体）；`a:tableStyleId` 记告警一次。③`PptxLayoutEngine` 增 `DrawGroup`/`MapShape`（按 `chOff`/`chExt` → `off`/`ext` 线性映射子坐标，并等比缩放线宽与字号，支持嵌套组合与组内表格）、`DrawTable`（列宽与行高累计、单元格文本按测量自动增高行高并下推后续行、填充、上/左及外边缘下/右边框去重绘制、合并续格不重复占列与绘制）。④新增 `PptxTableAndGroupTests` 5 项与 P3 视觉样本基线 `tests/baselines/P3-p1.png`（人工核对：组合标签条与强调色块 2 倍缩放、表头底纹与白字、长文本自动增高、跨列合并合计行均正确）。⑤P3 实测：1 页 / PDF 50,549 B / 字体流压缩 43,583 B、解压 498,768 B / 渲染 1500×1125。`dotnet build -c Release` 成功，`dotnet test -c Release` 146/146 通过，S1–S11、P1、P2 基线未变。至此 PPTX 常见内容完成，转入 XLSX。
 - 2026-12-28：阶段 3.1 落地 XLSX 骨架与基础分页：①新增项目 `src/Transtopdf.Xlsx`（引用 Core/OpenXml，`InternalsVisibleTo` 主包与测试），`Transtopdf.Core.csproj` 增加 `InternalsVisibleTo Transtopdf.Xlsx`，主包引用并新增与 `DocxConverter`/`PptxConverter` 同构的 `XlsxConverter` 门面（4 个重载，复用 `ConversionOptions`/`FontResolver`/`PdfWriter`）。②`XlsxParser`：ZIP 安全校验（条目数/单条目/总大小/路径穿越，`DtdProcessing=Prohibit`、`XmlResolver=null`）后经 OpenXml 关系读 part；解析 `workbook.xml` 表顺序/隐藏/`date1904`/`_xlnm.Print_Area`、`styles.xml`（`numFmts`/`fonts`/`fills` 保留索引 0/1/`borders`/`cellXfs`）、`sharedStrings.xml`（富文本 `x:r/x:t` 顺序拼接）、`sheetN.xml`（`sheetFormatPr`/`cols`/`rows`/`c`/`mergeCells`/`pageMargins`/`pageSetup`/`printOptions`）；单元格引用与区域做列 1..16384/行 1..1048576 边界校验，公式仅取缓存值、无缓存告警。③`XlsxLayoutEngine`：列宽按 `px = Truncate(((256 × width + Truncate(128 / 7)) / 256) × 7) + 5` × 0.75pt（8.43 字符 = 48pt）、行高直取 pt、隐藏行列 0 宽高并按纸张与边距自动分页（`scale`、`fitToPage`/`fitToWidth`/`fitToHeight` 统一缩放、`pageOrder`、`printArea`、打印网格线）；单元格绘制纯色填充、四边独立边框、字体/字号/粗斜下划线删除线/颜色、水平（general 数字右对齐/文本左对齐、left/center/right）与垂直（top/center/bottom）对齐、2pt 内边距、`wrapText` 贪心折行与超高截断告警、合并单元格按页裁剪填充与边框且内容只在起始页绘制一次；中英混排自动按字体 CJK 覆盖能力选择 SimHei 回退，并按字体切换分段输出 `DrawTextCommand`；内置 `numFmtId` 0/1/2/3/4/9/10 与简单自定义数字格式（General/整数/小数/千分位/百分比，其余告警回落 General）。④新增 `RawXlsx` 最小包构造器、`XlsxConverterTests` 12 项与 X1 视觉样本基线 `tests/baselines/X1-p1.png`（人工核对：标题合并行、深蓝表头白字、四边细边框与中粗底线、数字千分位/两位小数/百分比、备注列自动换行、合计行合并与千分位、页脚说明均正确，无叠字与越界）。⑤X1 实测：1 页 / PDF 52,866 B / 字体流压缩 45,259 B、解压 513,272 B / 渲染 1240×1754（A4 @150 DPI）。`dotnet build -c Release` 8 项目成功，`dotnet test -c Release` 159/159 通过（146 + 12 + 1），S1–S11 与 P1–P3 基线未变；`link-ai-rules.mjs --check` 退出码 0。
 - 2026-12-28：阶段 3.2 落地 XLSX 数字格式与打印设置：①新增 `NumberFormatter`（内部静态类）：内置 `numFmtId` 0–49（General/整数/小数/千分位/货币/百分比/科学计数/日期 `mm-dd-yy`/`d-mmm-yy`/`m/d/yy h:mm`/`h:mm AM/PM`/`mm:ss`/`[h]:mm:ss` 等）与自定义 `formatCode`（四段式 `正;负;零;文本`、引号字面量、`\` 转义、`_`/`*` 占位跳过、`[Red]`/`[$-x]` 忽略、条件段 `[>100]` 不支持告警回落 General、`%`、尾部逗号缩放、`Math.Round(AwayFromZero)`、最小整数位补零、手动计算指数与尾数的科学计数、`y/m/d/h/s/AM/PM/[h]/[m]/[s]` 日期换算 1900/1904 日期系统、序列 60 近似 1900-02-28）；②`Model` 新增 `PrintTitleRows`/`PrintTitleCols`、`PageBreak`、`HeaderFooterModel`（奇偶/首页三套页眉页脚 + `HeaderFor`/`FooterFor`），`PageSetupModel` 增 `HeaderMargin`/`FooterMargin`/`Headings`/`HorizontalCentered`/`VerticalCentered`/`HeaderFooter`/`RowBreaks`/`ColBreaks`；③`XlsxParser` 收集 `_xlnm.Print_Titles`（`$1:$1` 行、`$A:$B` 列、`A1:B2` 两者，非起始位置告警忽略）、`headerFooter`（`odd/even/firstHeader/Footer` 与 `differentOddEven`/`differentFirst`）、`printOptions` 四项、`rowBreaks`/`colBreaks`（`brk@id` 为分页符之前行/列号，`man=1` 手动）；④`XlsxLayoutEngine` 重写分页与绘制：每页由「标题行/标题列/左上角交点/正文区」四块拼成并由 `DrawBlock` 按 `contentLeft/contentTop/titleW/titleH` 偏移排版，`SplitGroups` 支持手动分页符强制切组；页眉页脚代码 `&L/&C/&R`、`&P`/`&N`/`&D`/`&T`/`&A`/`&&`（`&F` 暂为占位「工作簿」），中英混排按字体分段 Flush 并累加 `cursorX += runWidth`；新增 `headings` 列标 A/B/C 与行号、水平/垂直居中、`shrinkToFit` 逐级缩字号（下限 5pt）、数字列宽不足显示 `###`、`indent × 3pt`、`textRotation` 255→90° 与 -90° 逐字竖排近似并告警；⑤`XlsxConverterTests` 新增 7 项（数字格式与日期/货币/科学计数/四段式/1904、打印标题行列重复、行列手动分页符、页眉页脚代码与 `&&` 转义、`headings` 与居中、`###` 与 `shrinkToFit`、缩进与竖排旋转），X2 视觉样本（2 页：36 行销售明细、标题合并、打印标题行 `$1:$2` 重复、行列标题、日期/货币（负值括号）/百分比、合计行、页眉页脚 `&P`/`&N`/`&A`），基线 `tests/baselines/X2-p1.png`、`X2-p2.png`（1240×1754）已逐张人工核对（曾发现页眉页脚中英混排叠字，改为按字体分段后字距正常）。⑥X2 实测：2 页 / PDF 55,995 B / 字体流压缩 43,769 B、解压 492,864 B / 1240×1754，X1 基线未变。`dotnet build -c Release` 8 项目成功，`dotnet test -c Release` 167/167 通过（146 + 19 + 2），S1–S11、P1–P3、X1 基线未变；`link-ai-rules.mjs --check` 退出码 0。
+- 2026-12-28：阶段 3.3 落地 XLSX 图片与条件格式（按 D17「90% 常见场景」标准收口）：①`Model` 新增 `DrawingAnchorKind`/`DrawingAnchorModel`（0 起列行 + pt 偏移/尺寸，`PdfImageSource` + `ImageCrop`）、`DxfStyle`、`ConditionalFormatKind`/`ColorScaleStop`/`ConditionalFormatRule`，`SheetModel` 增 `Drawings`/`ConditionalFormats`，`StyleTable` 增 `Dxfs`。②`XlsxParser` 新增 `ParseDrawings`：经 `x:drawing@r:id` 取 `DrawingsPart`，解析 `xdr:twoCellAnchor`/`oneCellAnchor`/`absoluteAnchor`（`from`/`to` 的 `col/colOff/row/rowOff` 与 `pos`/`ext` 均为**子元素**，EMU÷12700），`xdr:pic` 经 `a:blip@r:embed` 读 `ImagePart`（JPEG/PNG 透传，其他按 `ImageFallbackPolicy` 跳过/抛错），`a:srcRect` 千分比 → `ImageCrop`；`xdr:sp`/`graphicFrame`/`grpSp`/`cxnSp` 告警跳过；图片锚点参与已用范围扩展（与 Excel 打印一致）。`ParseConditionalFormats` 解析 `conditionalFormatting@sqref`（空格分隔多区域、单格与区域）与 `cfRule`：`cellIs`（阈值支持数值字面量/单元格引用，运算符 gt/lt/ge/le/eq/ne/between/notBetween，dxf 取填充 + 字体颜色）、`colorScale`（2/3 档 `min/max/num/percent/percentile` 阈值与 RGB 色插值），其他类型与非法 dxf 告警忽略；`ParseStyles` 解析 `dxfs`（填充取 `patternFill/bgColor`）。顺带移除 3.1 遗留的两条过时告警（页眉页脚/分页符「后续支持」与绘图对象「暂不支持」）。③`XlsxLayoutEngine` 新增 `DrawImages`（按正文块定位、缩放、裁剪、在单元格之上绘制，跨分页边界告警）与 `BuildConditionals`/`ApplyConditionalStyle`（逐格覆盖填充/字体色，`percentile` 按区域内数值排序插值、`ColorScaleColor` 线性 RGB 插值）；`DrawBlock` 两处单元格绘制接入条件格式覆盖。④`RawXlsx` 支持 `DrawingXml`/`ImageBytes`（`xl/drawings/drawing1.xml`、sheet/drawing rels、`xl/media/image1.png`）；`XlsxConverterTests` 新增 8 项（三锚点与裁剪解析、图片缩放/坐标/裁剪、不支持格式的 `ImageFallbackPolicy`、形状/图表告警跳过、`cellIs` 填充与字体色、`between` 与单元格引用阈值、`colorScale` 插值、不支持条件格式类型告警）；X3 视觉样本（经营看板：8 行产品数据、标题合并、图片 `F2:G4`、`cellIs >900` 红底深红字、达成率三色色阶、合计行、页脚），基线 `tests/baselines/X3-p1.png`（1240×1754）已人工核对（条件格式高亮与色阶方向正确、图片位于 F2:G4 且不遮挡文字、合计行数字格式正确）。⑤X3 实测：1 页 / PDF 49,008 B / 字体流压缩 41,012 B、解压 489,512 B / 1240×1754，X1、X2 基线未变。`dotnet build -c Release` 8 项目成功，`dotnet test -c Release` 176/176 通过（146 + 27 + 3）；`link-ai-rules.mjs --check` 退出码 0。
 
 ## 待确认
 
@@ -97,7 +116,7 @@
 - PPTX / XLSX 公开 API 与项目结构已确认并落地（2026-12-28 用户同意两项并行，先做 2.1）：`PptxConverter`/`Transtopdf.Pptx` 与 `XlsxConverter`/`Transtopdf.Xlsx` 均已创建并验证。
 - PPTX 剩余近似（按 D16 列入「未来扩展（PPTX）」，均有去重告警）：渐变按首色标纯色、非矩形预设几何按外接矩形、颜色透明度与形状旋转忽略、`spAutoFit` 与竖排忽略、`just` 按左对齐、负值图片裁剪忽略；隐藏幻灯片默认跳过；图表/SmartArt/OLE 走 `ImageFallbackPolicy` 占位。2.2/2.3a 已消除主题色/字体/占位符继承/项目符号/自动调整/百分比段距/超链接/表格/组合等近似。
 - TTC 字体非 0 face 的 TTF 子集校验边界：P2 样本试用 `simsun.ttc` 的 SimSun 与本机 Calibri 时命中 `PdfWriter.WriteFontObjects` 的「子集化后字形 GID 发生重编号」断言（RETAIN_GIDS 后子集 cmap 与原 face 不一致）；当前 P2 样本改用 Arial/SimHei 通过，真实 PowerPoint 文档若依赖 TTC 非 0 face 需专项修复（与 DOCX 共享同一写入器）。
-- XLSX 边界：公式只取缓存值 `v`，无缓存值按空单元格并告警（不实现公式求值引擎）；3.1 采用内部安全上限（单元格 500,000、单表 200,000 行、500 页、单页 200,000 绘制指令），是否提升为 `ConversionOptions` 新选项待真实样本评估；图表/形状/绘图对象维持占位与告警；日期按 1900/1904 日期系统换算、`&F` 文件名代码暂以占位「工作簿」输出、`_xlnm.Print_Titles` 仅支持起始行/起始列（否则告警忽略）、`textRotation` 90°/-90° 按逐字竖排近似（均有去重告警）、条件格式与单元格图片在 3.3 排期。
+- XLSX 边界：公式只取缓存值 `v`，无缓存值按空单元格并告警（不实现公式求值引擎）；3.1 采用内部安全上限（单元格 500,000、单表 200,000 行、500 页、单页 200,000 绘制指令），是否提升为 `ConversionOptions` 新选项待真实样本评估；3.3 图片仅 JPEG/PNG（其他按 `ImageFallbackPolicy` 跳过/抛错）、`absoluteAnchor` 在非 A1 起点打印区域跳过、图片跨分页边界整幅绘制（无裁剪路径）、条件格式仅 `cellIs`/`colorScale` 且颜色仅取 RGB、阈值仅数值字面量与单元格引用、富文本按纯文本拼接；图表/形状/文本框/组合告警跳过；`&F` 文件名代码暂以占位「工作簿」输出、`_xlnm.Print_Titles` 仅支持起始行/起始列（否则告警忽略）、`textRotation` 90°/-90° 按逐字竖排近似（均有去重告警）；剩余项见「未来扩展（XLSX）」X1–X7。
 
 ## 协作约定
 
