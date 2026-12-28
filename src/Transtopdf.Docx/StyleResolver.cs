@@ -42,6 +42,8 @@ internal sealed class ResolvedParagraph
     public bool KeepNext { get; set; }
     public bool KeepLines { get; set; }
     public bool PageBreakBefore { get; set; }
+    /// <summary>是否对齐文档行网格（w:snapToGrid，缺省 true；仅在节声明了行网格时生效）。</summary>
+    public bool SnapToGrid { get; set; } = true;
     public NumberingRef? Numbering { get; set; }
     public double DefaultTabStop { get; set; } = 36;
     public List<double> TabStops { get; set; } = new();
@@ -72,6 +74,7 @@ internal sealed class StyleResolver
             KeepNext = _styles.DefaultParagraph.KeepNext,
             KeepLines = _styles.DefaultParagraph.KeepLines,
             PageBreakBefore = _styles.DefaultParagraph.PageBreakBefore,
+            SnapToGrid = _styles.DefaultParagraph.SnapToGrid,
             TabStops = new List<double>(_styles.DefaultParagraph.TabStops),
         };
 
@@ -100,6 +103,7 @@ internal sealed class StyleResolver
             KeepNext = p.KeepNext,
             KeepLines = p.KeepLines,
             PageBreakBefore = p.PageBreakBefore,
+            SnapToGrid = p.SnapToGrid ?? true,
             Numbering = p.Numbering,
             DefaultTabStop = p.DefaultTabStop > 0 ? p.DefaultTabStop : 36,
             TabStops = p.TabStops,
@@ -173,6 +177,7 @@ internal sealed class StyleResolver
         if (delta.KeepNext) target.KeepNext = true;
         if (delta.KeepLines) target.KeepLines = true;
         if (delta.PageBreakBefore) target.PageBreakBefore = true;
+        if (delta.SnapToGrid.HasValue) target.SnapToGrid = delta.SnapToGrid;
         if (delta.Numbering is not null) target.Numbering = delta.Numbering;
         if (delta.TabStops.Count > 0) target.TabStops = new List<double>(delta.TabStops);
     }

@@ -21,6 +21,8 @@ internal sealed class ParagraphProperties
     public bool KeepNext { get; set; }
     public bool KeepLines { get; set; }
     public bool PageBreakBefore { get; set; }
+    /// <summary>w:snapToGrid：是否对齐文档网格；null 表示未声明（继承缺省 true）。</summary>
+    public bool? SnapToGrid { get; set; }
     public NumberingRef? Numbering { get; set; }
     public double DefaultTabStop { get; set; } = 36;
     public List<double> TabStops { get; set; } = new();
@@ -209,6 +211,19 @@ internal sealed class SectionModel
     public List<double> ExplicitColumnWidths { get; set; } = new();
     public bool DifferentFirstPage { get; set; }
     public int? PageNumberStart { get; set; }
+    /// <summary>w:docGrid@type（default/lines/linesAndChars/snapToChars）；null 表示未声明。</summary>
+    public string? DocGridType { get; set; }
+    /// <summary>w:docGrid@linePitch（twips 转 pt）：行网格每格的纵向间距；0 表示未声明。</summary>
+    public double DocGridLinePitch { get; set; }
+    /// <summary>w:docGrid@charSpace（twips 转 pt）：字符网格额外字距，当前仅记录不参与排版。</summary>
+    public double DocGridCharSpace { get; set; }
+    /// <summary>
+    /// 本节是否启用行网格：type 为 lines 或 linesAndChars 且 linePitch &gt; 0。
+    /// default（或未声明）表示无网格，snapToChars 仅字符网格，均不参与行高吸附。
+    /// </summary>
+    public bool HasLineGrid => DocGridLinePitch > 0.5 &&
+        (string.Equals(DocGridType, "lines", StringComparison.OrdinalIgnoreCase) ||
+         string.Equals(DocGridType, "linesAndChars", StringComparison.OrdinalIgnoreCase));
     public string? HeaderDefaultId { get; set; }
     public string? HeaderFirstId { get; set; }
     public string? HeaderEvenId { get; set; }

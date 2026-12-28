@@ -9,7 +9,7 @@ using Wp = DocumentFormat.OpenXml.Drawing.Wordprocessing;
 namespace Transtopdf.Tests;
 
 /// <summary>
-/// S1–S10 合成验收样本（OpenXml SDK 构造，确定性内容，用于视觉回归基线与端到端回归）。
+/// S1–S11 合成验收样本（OpenXml SDK 构造，确定性内容，用于视觉回归基线与端到端回归）。
 /// 与真实 Word 样本相比结构等价但更可控；真实样本到位后可替换 Build 实现而无需改基线比对逻辑。
 /// </summary>
 internal static class VisualSamples
@@ -26,6 +26,7 @@ internal static class VisualSamples
         "S8" => BuildS8Footnotes(),
         "S9" => BuildS9Columns(),
         "S10" => BuildS10WrapAndLayers(),
+        "S11" => BuildS11DocGrid(),
         _ => throw new ArgumentOutOfRangeException(nameof(sampleId), sampleId, "未知样本编号。"),
     };
 
@@ -626,5 +627,46 @@ internal static class VisualSamples
         body.Append(Para("样本十结束：四周型与上下型环绕、behindDoc 层与 relativeHeight 叠放均已生效。"));
 
         return RawDocx.Build(body.ToString());
+    }
+
+    // ---------------- S11：文档网格行距 ----------------
+
+    private static MemoryStream BuildS11DocGrid()
+    {
+        static string Run(string text, string extraRPr = "")
+            => "<w:r><w:rPr><w:rFonts w:eastAsia=\"SimHei\"/>" + extraRPr + "</w:rPr>" +
+               $"<w:t xml:space=\"preserve\">{text}</w:t></w:r>";
+
+        static string Para(string text, string extraPPr = "", string extraRPr = "")
+            => "<w:p><w:pPr><w:spacing w:line=\"240\" w:lineRule=\"auto\" w:after=\"0\"/>" + extraPPr + "</w:pPr>" +
+               Run(text, extraRPr) + "</w:p>";
+
+        var body = new StringBuilder();
+        body.Append(Para("综合验收样本十一：文档网格行距", "<w:jc w:val=\"center\"/>", "<w:b/><w:sz w:val=\"30\"/>"));
+        body.Append("<w:p><w:pPr><w:spacing w:line=\"240\" w:lineRule=\"auto\" w:after=\"240\"/></w:pPr>" +
+                    Run("本节声明行网格 w:docGrid type=\"lines\" linePitch=\"420\"（每格 21pt）：自动行距的正文行高统一向上取整为网格间距的整数倍，使各行基线落在网格线上。", "<w:sz w:val=\"21\"/>") +
+                    "</w:p>");
+
+        body.Append(Para("一、网格吸附正文（10.5pt，单倍行距吸附为 21pt）", "", "<w:b/><w:sz w:val=\"24\"/>"));
+        for (int i = 1; i <= 2; i++)
+        {
+            body.Append(Para($"第{i}段：自动行距下的自然行高（约 14.5pt）小于网格间距 21pt，因此每一行都被吸附为一格 21pt；" +
+                             "多行折行时行与行之间保持稳定间距，与 Word 中启用「如果定义了文档网格，则对齐到网格」的排版效果一致。", "",
+                "<w:sz w:val=\"21\"/>"));
+        }
+
+        body.Append(Para("二、关闭对齐网格（snapToGrid=0）的紧凑段落", "", "<w:b/><w:sz w:val=\"24\"/>"));
+        body.Append(Para("本段在段落属性中设置 w:snapToGrid val=\"0\"，不参与行网格吸附，恢复按自然行高排布，" +
+                         "因此行距明显比上方网格段落紧凑，用于对照自动行距吸附前后的差异。",
+            "<w:snapToGrid w:val=\"0\"/>", "<w:sz w:val=\"21\"/>"));
+
+        body.Append(Para("三、大字号跨多条网格线（18pt 字号 → 42pt）", "", "<w:b/><w:sz w:val=\"24\"/>"));
+        body.Append(Para("18pt 字号自然行高约 21.6pt，超过一格 21pt，因此向上取整为两格共 42pt，文字行间留出更宽的空白。",
+            "", "<w:sz w:val=\"36\"/>"));
+
+        body.Append(Para("样本十一结束：网格吸附、关闭吸附与大字号跨格三种情形均按规则排布。", "", "<w:sz w:val=\"21\"/>"));
+
+        return RawDocx.Build(body.ToString(),
+            sectionPropsXml: "<w:docGrid w:type=\"lines\" w:linePitch=\"420\"/>");
     }
 }

@@ -5,21 +5,21 @@
 | 阶段 | 状态 | 说明 |
 |---|---|---|
 | 阶段 0：规则与工程底座 | **已完成** | `.ai/` 规则、同步脚本、README、`doc/` 三份文档、`src/` 六项目骨架齐备；`SourceLink 8.0.0` 下 6 项目 `dotnet build -c Release` 全部成功（2 条无 Git 仓库警告属预期） |
-| 阶段 1：DOCX → PDF 可用 | **进行中** | 1.1–1.8 已完成；1.8 完成文字环绕与层序（`wp:wrapSquare`/`wp:wrapTopAndBottom` 避让区、`wp:wrapTight`/`wrapThrough` 矩形近似并告警、VML `mso-wrap-style`、`behindDoc` 置底、`relativeHeight` 升序叠放、增量行切分器支持逐行动态行宽）；新增 S10 视觉基线；81/81 测试通过；下一步 1.9 `docGrid` 行网格吸附，随后 CFF/OTF、表格行拆分 |
+| 阶段 1：DOCX → PDF 可用 | **进行中** | 1.1–1.9 已完成；1.9 完成 `w:docGrid` 行网格吸附（正文主流程 auto 行距行高向上取整为 `linePitch` 整数倍，`w:snapToGrid=0` 可关，`exact`/`atLeast`、含图/文本框行、表格单元格/页眉页脚/注区不吸附，字符网格告警）；新增 S11 视觉基线；95/95 测试通过；下一步 CFF/OTF 子集化、表格行拆分 |
 | 阶段 2：PPTX → PDF | 未开始 | DOCX 达基线后启动 |
 | 阶段 3：XLSX → PDF | 未开始 | DOCX 达基线后启动 |
 
 ## 下一步
 
-1. 阶段 1.9 `docGrid` 行网格吸附：`SectionModel` 读取 `w:sectPr/w:docGrid@type/linePitch`，`LayoutEngine.LayoutParagraph` 对 `auto` 行距按 `linePitch` 网格向上取整（`exact`/`atLeast` 不吸附），新增 `DocGridTests` 与样本断言。
-2. CFF/OTF 子集化：`TrueTypeFont.Parse` 支持 CFF/`CFF ` 表轮廓与 CID 映射；`PdfWriter` 对 CFF 输出 `/FontFile3 /Subtype /CIDFontType0C`。
-3. 表格行拆分：`TableLayout.LayoutTable` 在行高超过页面可用高度且未设 `cantSplit` 时按行内段落行切分续页。
-4. 用真实 Word 样本替换 `VisualSamples` 的合成 S1–S10 并重新生成 `tests/baselines/` 基线（比对流程与阈值不变，基线更新需在变更记录注明样本来源）。
-5. 图片可选格式（BMP/GIF/TIFF/WEBP）与 EMF/WMF：当前统一走 `ImageFallbackPolicy`，后续可接 SkiaSharp 解码附属包。
-6. 中文字体来源按 D8：宿主系统字体 + `ConversionOptions.FontDirectories`；开源 CJK 附属包待定。
-7. 脚注/尾注编号重启规则（`numRestart` ≠ `continuous`）当前仅记告警并按全文连续编号；尾注定位（`w:endnotePr` 的 `pos`）仍固定为文末单独成页。
-8. 分栏补强：不等宽分栏（`w:col` 各自宽度）当前回落等宽并告警；分栏末页等高分栏（Word 的 balance）未实现，末页仍按「先填满第一栏」排布，待真实样本确认需求。
-9. 文字环绕补强：`wrapTight`/`wrapThrough` 当前按外接矩形近似；表格单元格不参与页面避让区；仅从锚点所在行向下生效，锚点之前已排好的上文不回绕。
+1. CFF/OTF 子集化：`TrueTypeFont.Parse` 支持 CFF/`CFF ` 表轮廓与 CID 映射；`PdfWriter` 对 CFF 输出 `/FontFile3 /Subtype /CIDFontType0C`。
+2. 表格行拆分：`TableLayout.LayoutTable` 在行高超过页面可用高度且未设 `cantSplit` 时按行内段落行切分续页。
+3. 用真实 Word 样本替换 `VisualSamples` 的合成 S1–S11 并重新生成 `tests/baselines/` 基线（比对流程与阈值不变，基线更新需在变更记录注明样本来源）。
+4. 图片可选格式（BMP/GIF/TIFF/WEBP）与 EMF/WMF：当前统一走 `ImageFallbackPolicy`，后续可接 SkiaSharp 解码附属包。
+5. 中文字体来源按 D8：宿主系统字体 + `ConversionOptions.FontDirectories`；开源 CJK 附属包待定。
+6. 脚注/尾注编号重启规则（`numRestart` ≠ `continuous`）当前仅记告警并按全文连续编号；尾注定位（`w:endnotePr` 的 `pos`）仍固定为文末单独成页。
+7. 分栏补强：不等宽分栏（`w:col` 各自宽度）当前回落等宽并告警；分栏末页等高分栏（Word 的 balance）未实现，末页仍按「先填满第一栏」排布，待真实样本确认需求。
+8. 文字环绕补强：`wrapTight`/`wrapThrough` 当前按外接矩形近似；表格单元格不参与页面避让区；仅从锚点所在行向下生效，锚点之前已排好的上文不回绕。
+9. 文档网格补强：字符网格（`snapToChars` 与 `linesAndChars` 的 `charSpace`）仅读取并告警，未实现；逐行取整未做网格原点整体对齐（首行从段前间距后的自然位置起算，段前间距非 `linePitch` 整数倍时首行可能偏离网格线）。
 
 ## 变更记录
 
@@ -42,14 +42,16 @@
 - 2026-12-27：真实文档实测修复行距 bug：WPS 导出的 `数字图书馆演示脚本.docx` 使用 `w:spacing w:line="285" w:lineRule="atLeast"`，解析层存为磅值 14.25 但布局层按倍数使用（10pt×1.2×14.25≈171pt），65 段被排成 22 页。新增 `LineSpacingAtLeast` 标记（`Model`/`StyleResolver`/`DocxParser`），布局改为：自动行距用倍数，`exact` 固定磅值，`atLeast` 取 `max(自然行高, 磅值)`；新增 2 项回归测试（atLeast 40 行 1 页内、exact 30pt 40 行跨页）。同一文档重转后为 2 页，44/44 测试通过。
 - 2026-12-28：阶段 1.7 落地分栏：①`SectionModel` 新增 `ColumnCount`/`ColumnSpacing`/`ColumnSeparator`/`EqualColumns`/`ExplicitColumnWidths`，`DocxParser.ApplyColumns` 解析 `w:sectPr/w:cols`（`num`/`space`/`equalWidth`/`sep` 与 `w:col@w`，栏数上限 45）；`BreakNode` 增 `ColumnBreak`，`ContentParser` 识别 `w:br type="column"`。②`LayoutEngine` 新增 `_columns`/`_columnIndex`、`CurrentColumn`、`ComputeColumns`（等宽均分、栏宽下限 36pt、超出自动减栏并告警）、`AdvanceFlow`（溢出先换同页下一栏、末栏排满才新建页面回到首栏）、`ForceNewPage`；`BuildPages`/`LayoutParagraph`/`LayoutTable` 按当前栏排布，表格行溢出先换栏并在新栏重复表头；`DrawColumnSeparators` 按 `w:sep` 每页在栏间距中线画贯通正文区高度的竖线；`ResolveAnchorPosition` 的 `column` 基准指向所在栏；页眉页脚与尾注页固定满宽，并在渲染前后保存/恢复列几何与页号列表（顺带修复页眉溢出时 `_pageSectionIndex`/`_pageNumbers` 未还原的隐患）。③修正分隔符生效条件：独占一段的分页符与段尾分页符此前因 `li + 1 < lines.Count` 被判为无效而被忽略，现带分隔符的行尾必然换页/换栏且不再叠加段后间距；`keepLines` 仅在非栏顶时换栏，避免段落高于整栏时产生空白栏。④新增 `ColumnLayoutTests`（9 项）、S9 视觉样本与 `tests/baselines/S9-p1.png`、`S9-p2.png`（2 页 / 21,282 B / 字体流压缩 16,263 B、解压 230,160 B），其余基线未变。`dotnet build -c Release` 6 项目成功，`dotnet test -c Release` 71/71 通过；`link-ai-rules.mjs --check` 退出码 0。
 - 2026-12-28：阶段 1.8 落地文字环绕与层序：①`AnchorPosition` 增 `WrapMode`（none/square/tight/through/topAndBottom）/`WrapDistanceLeft/Top/Right/Bottom`/`BehindDoc`/`RelativeHeight`；`ContentParser.ParseAnchor` 解析 `wp:wrapNone`/`wrapSquare`/`wrapTight`/`wrapThrough`/`wrapTopAndBottom` 与 `wp:anchor@dist*`/`behindDoc`/`relativeHeight`（`wrapSquare@dist*` 优先），VML `v:shape` 解析 `mso-wrap-style`/`mso-wrap-distance-*`/`z-index`（负值视为 behindDoc）。②`LayoutEngine.SplitLines` 的整段切分重构为增量 `ParagraphLineBreaker`（`Next(availableWidth)` 逐行切分，断行/制表位/图片缩放/分隔符规则不变，`SplitLines` 作为其固定宽度包装供测量复用），`LayoutParagraph` 改为逐行取行并按需重算行区间；新增 `WrapZone`/`WrapBand`/`PendingFloat`、`ResolveWrapBand`（扣除与当前纵向带相交的避让矩形后取最宽空档，空档 < 24pt 或上下型阻挡带则把行下推到阻挡物下边界）、`RegisterWrapZone`、`WarnOnce`（`tight`/`through` 按矩形近似告警一次）；`WrapActive` 受 `_suppressWrap`（文本框、页眉页脚）与 `_renderingNotes`（注区）抑制。③`DrawLine` 浮动对象改为 `QueueAnchoredPiece` 定位并登记避让区与 `PendingFloat`，`FlushFloatingObjects` 在整页排版结束后绘制：`behindDoc` 合并到指令流最前（文字下方），其余按 `relativeHeight` 升序、同层按文档顺序追加在正文之后；`PageBuilder.Commands` 改为可替换，新增 `WrapZones`/`Floats`。④新增 `WrapAndLayerTests`（9 项：右侧/左侧四周型、上下型、tight 近似告警、VML 环绕、behindDoc 层序、relativeHeight 层序、多栏内避让仅作用于所在栏、整栏遮挡下推后分页不重叠）、S10 视觉样本与 `tests/baselines/S10-p1.png`（1 页 / 30,862 B / 字体流压缩 25,037 B、解压 244,572 B），其余基线未变。`dotnet build -c Release` 6 项目成功，`dotnet test -c Release` 81/81 通过；`link-ai-rules.mjs --check` 退出码 0。
+- 2026-12-28：阶段 1.9 落地 `w:docGrid` 行网格吸附：①`SectionModel` 增 `DocGridType`/`DocGridLinePitch`/`DocGridCharSpace` 与 `HasLineGrid`（仅 `type=lines/linesAndChars` 且 `linePitch>0` 启用，`default`/缺省无网格、`snapToChars` 仅字符网格），`DocxParser.ApplySection` 解析 `sectPr/docGrid`；`ParagraphProperties` 增可空 `SnapToGrid`（`w:pPr/w:snapToGrid`，`val=0/false/off` 为关），`StyleResolver` 沿样式链继承、`ResolvedParagraph.SnapToGrid` 缺省 true。②`LayoutEngine` 新增 `DocGridActive`（仅正文主流程 `allowPageBreak=true` 且非 `_suppressWrap`/`_renderingNotes`、节启用行网格、段落未关闭吸附）、`SnapAutoLineHeight`（向上取整为 `linePitch` 整数倍，自然行高 ≤ 一格取一格；含图片/文本框的行保持自然高度）、`ResolveLineHeight`/`EstimateLineHeight`（统一 exact/atLeast/auto 与网格规则，供 `LayoutParagraph` 逐行、`KeepLines` 整段估算与环绕纵向带估算共用）；`ReportDocGridLimitations` 对 `snapToChars` 与 `charSpace>0` 记告警。表格单元格、文本框、页眉页脚与注区不吸附（与各自高度测量保持一致）。③新增 `DocGridTests`（13 项：21pt/15.6pt 吸附、18pt 字号跨两格 42pt、`exact`/`atLeast` 不吸附、`snapToGrid=0` 紧凑并恢复、无网格/`default`/缺 `type`/`snapToChars` 不吸附、`linesAndChars` 吸附并告警、行内文本框行不吸附、表格单元格行高与行内文字仅随表格整体移动 6pt、模型字段解析）与 S11 视觉样本（`tests/baselines/S11-p1.png`，1 页 / 27,020 B / 字体流压缩 21,676 B、解压 251,264 B），其余基线未变。`dotnet build -c Release` 6 项目成功，`dotnet test -c Release` 95/95 通过；`link-ai-rules.mjs --check` 退出码 0。
 
 ## 待确认
 
 - 中文字体来源：默认宿主系统字体（已按 D8 采用），是否额外提供开源 CJK 字体附属包（SIL OFL）待后续决定，不阻塞编码。
 - 若 HarfBuzzSharp 15.0.0 在目标平台缺 native assets，需补对应 `HarfBuzzSharp.NativeAssets.*` 包（本机 win-x64 已实测通过）。
-- S1–S10 当前为合成样本（`VisualSamples`，其中 S7/S8/S9/S10 借 `RawDocx` 拼装原始 XML），是否有可提供的真实 Word 样本文档用于替换并重生成视觉基线（D14，不阻塞当前测试）。
+- S1–S11 当前为合成样本（`VisualSamples`，其中 S7/S8/S9/S10/S11 借 `RawDocx` 拼装原始 XML），是否有可提供的真实 Word 样本文档用于替换并重生成视觉基线（D14，不阻塞当前测试）。
 - 文字环绕当前按矩形避让（`tight`/`through` 近似为 `square` 并告警一次），且避让区从锚点所在行起向下生效、表格单元格不参与避让；若真实文档强依赖不规则轮廓环绕，再按样本评估。
 - 分栏当前仅支持等宽：`w:equalWidth="0"` 且各栏宽度不等时回落等宽并告警；分栏末页等高分栏（balance）未实现。是否有真实文档依赖这两项，待样本确认后再排期。
+- 文档网格当前仅做逐行向上取整：字符网格（`snapToChars`/`charSpace`）未实现仅告警；未做网格原点整体对齐（首行从段前间距后的自然位置起算）。若真实中文 Word 文档出现「首行偏离网格线」或字符网格需求，再按样本评估是否按 `topMargin + k × linePitch` 吸附基线。
 
 ## 协作约定
 

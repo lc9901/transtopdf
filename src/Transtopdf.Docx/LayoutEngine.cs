@@ -117,6 +117,7 @@ internal sealed partial class LayoutEngine
             int pageNumber = section.PageNumberStart ?? nextPageNumber;
             _columns = ComputeColumns(section);
             ReportColumnLimitations(section, _columns.Count);
+            ReportDocGridLimitations(section);
             _columnIndex = 0;
             NewPage(section, s, pageNumber);
 
@@ -198,6 +199,19 @@ internal sealed partial class LayoutEngine
             x += columnWidth + gap;
         }
         return columns;
+    }
+
+    /// <summary>
+    /// 字符网格（snapToChars 或 linesAndChars 的 charSpace）尚未实现：
+    /// snapToChars 按无行网格排布，linesAndChars 仅执行行网格吸附，各记一条告警。
+    /// </summary>
+    private void ReportDocGridLimitations(SectionModel section)
+    {
+        string type = (section.DocGridType ?? "default").Trim().ToLowerInvariant();
+        if (type == "snapTochars")
+            _warnings.Add("文档网格类型 snapToChars（仅字符网格）暂未支持，按无行网格排布。");
+        else if (type == "linesandchars" && section.DocGridCharSpace > 0.01)
+            _warnings.Add("文档字符网格（docGrid charSpace）暂未支持，仅按行网格排布。");
     }
 
     /// <summary>对当前未完全支持的分栏组合（栏数过多、不等宽）各记一条告警。</summary>
@@ -728,6 +742,8 @@ internal sealed partial class LayoutEngine
 
         var pieces = ExpandInlines(paragraph.Inlines, resolved, prefix);
         double maxImageHeight = Math.Max(40, section.PageHeight - section.MarginTop - section.MarginBottom);
+        // 行网格吸附仅作用于正文主流程：表格单元格、文本框、页眉页脚与注区内部不吸附
+        bool gridActive = DocGridActive(resolved, section, allowPageBreak);
 
         if (allowPageBreak && resolved.PageBreakBefore && topY > section.MarginTop + 0.1)
         {
@@ -741,7 +757,8 @@ internal sealed partial class LayoutEngine
             // 整段保持：按满宽估算整段高度（含段前段后），当前区域剩余高度不足时换到下一栏/页；
             // 段落本身高于整栏时按普通换行处理
             var fullWidthLines = SplitLines(pieces, resolved, avail, maxImageHeight);
-            double totalHeight = fullWidthLines.Sum(l => l.Height) + resolved.SpaceBefore + resolved.SpaceAfter;
+            double totalHeight = fullWidthLines.Sum(l => ResolveLineHeight(l, resolved, section, gridActive))
+                + resolved.SpaceBefore + resolved.SpaceAfter;
             if (topY + totalHeight > contentBottom)
             {
                 AdvanceFlow(out contentLeft, out contentWidth);
@@ -752,7 +769,7 @@ internal sealed partial class LayoutEngine
 
         topY += resolved.SpaceBefore;
         var breaker = new ParagraphLineBreaker(pieces, resolved, avail, maxImageHeight);
-        double estimateHeight = EstimateLineHeight(resolved);
+        double estimateHeight = EstimateLineHeight(resolved, section, gridActive);
         int lineIndex = 0;
 
         while (true)
@@ -799,11 +816,7 @@ internal sealed partial class LayoutEngine
                 continue;
             }
 
-            double lineHeight = resolved.LineSpacingExact
-                ? resolved.LineSpacing
-                : resolved.LineSpacingAtLeast
-                    ? Math.Max(line.Height, resolved.LineSpacing)
-                    : line.Height;
+            double lineHeight = ResolveLineHeight(line, resolved, section, gridActive);
             // 脚注区预留：仅正文流（allowPageBreak=true）参与，表格行/文本框由各自逻辑扣除
             bool reserveNotes = allowPageBreak && !_renderingNotes;
             double addedNotes = reserveNotes ? MeasureAddedNoteHeight(line) : 0;
@@ -863,15 +876,46 @@ internal sealed partial class LayoutEngine
         return topY + resolved.SpaceAfter;
     }
 
-    /// <summary>行高估算：仅用于环绕时判断当前行纵向带是否与浮动对象避让区相交。</summary>
-    private static double EstimateLineHeight(ResolvedParagraph resolved)
+    /// <summary>
+    /// 当前段落是否参与文档网格吸附：仅正文主流程（allowPageBreak=true 且非文本框/页眉页脚/注区内部）、
+    /// 节声明了行网格（w:docGrid type 为 lines 或 linesAndChars 且 linePitch&gt;0）、且段落未关闭
+    /// 「对齐到网格」（w:snapToGrid，缺省启用）。
+    /// </summary>
+    private bool DocGridActive(ResolvedParagraph resolved, SectionModel section, bool allowPageBreak)
+        => allowPageBreak && !_suppressWrap && !_renderingNotes && section.HasLineGrid && resolved.SnapToGrid;
+
+    /// <summary>
+    /// 把自动行高向上取整为行网格间距 linePitch 的整数倍（最小 1 格）；
+    /// 含图片/文本框的行保持自然高度，避免把嵌入对象的尺寸撑到网格倍数。
+    /// </summary>
+    private static double SnapAutoLineHeight(double height, SectionModel section, bool gridActive, bool hasImage = false)
+    {
+        if (!gridActive || hasImage) return height;
+        double pitch = section.DocGridLinePitch;
+        if (pitch <= 0.5) return height;
+        if (height <= pitch + 1e-6) return pitch;
+        return Math.Ceiling(height / pitch - 1e-6) * pitch;
+    }
+
+    /// <summary>
+    /// 按段落行距规则给出实际行高：exact 用固定磅值，atLeast 取自然行高与磅值之大者（两者均不吸附网格），
+    /// auto 行距在网格生效时吸附到 linePitch 的整数倍。
+    /// </summary>
+    private static double ResolveLineHeight(LayoutLine line, ResolvedParagraph resolved, SectionModel section,
+        bool gridActive)
+    {
+        if (resolved.LineSpacingExact) return resolved.LineSpacing;
+        if (resolved.LineSpacingAtLeast) return Math.Max(line.Height, resolved.LineSpacing);
+        return SnapAutoLineHeight(line.Height, section, gridActive, line.HasImage);
+    }
+
+    /// <summary>行高估算：用于环绕避让的纵向带判断与整段保持估算，与 ResolveLineHeight 保持同一网格规则。</summary>
+    private static double EstimateLineHeight(ResolvedParagraph resolved, SectionModel section, bool gridActive)
     {
         double natural = resolved.DefaultRun.FontSize * 1.2 * LineHeightMultiplier(resolved);
-        return resolved.LineSpacingExact
-            ? Math.Max(1, resolved.LineSpacing)
-            : resolved.LineSpacingAtLeast
-                ? Math.Max(natural, resolved.LineSpacing)
-                : natural;
+        if (resolved.LineSpacingExact) return Math.Max(1, resolved.LineSpacing);
+        if (resolved.LineSpacingAtLeast) return Math.Max(natural, resolved.LineSpacing);
+        return SnapAutoLineHeight(natural, section, gridActive);
     }
 
     private void DrawLine(LayoutLine line, double startX, double topY, double lineHeight, SectionModel section)

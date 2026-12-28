@@ -363,6 +363,19 @@ internal static partial class DocxParser
         if (sectPr.Element(W + "cols") is { } cols)
             ApplyColumns(section, cols);
 
+        if (sectPr.Element(W + "docGrid") is { } docGrid)
+        {
+            string? gridType = Attr(docGrid, "type");
+            if (!string.IsNullOrWhiteSpace(gridType))
+                section.DocGridType = gridType.Trim();
+            if (Attr(docGrid, "linePitch") is { } pitch &&
+                double.TryParse(pitch, NumberStyles.Float, Inv, out double pitchTwips) && pitchTwips > 0)
+                section.DocGridLinePitch = pitchTwips / 20.0;
+            if (Attr(docGrid, "charSpace") is { } charSpace &&
+                double.TryParse(charSpace, NumberStyles.Float, Inv, out double charTwips))
+                section.DocGridCharSpace = charTwips / 20.0;
+        }
+
         section.DifferentFirstPage = sectPr.Element(W + "titlePg") is not null;
         var pgNum = sectPr.Element(W + "pgNumType");
         if (pgNum is not null && int.TryParse(Attr(pgNum, "start"), NumberStyles.Integer, Inv, out int start))
@@ -583,6 +596,11 @@ internal static partial class DocxParser
         if (pPr.Element(W + "keepNext") is not null) target.KeepNext = true;
         if (pPr.Element(W + "keepLines") is not null) target.KeepLines = true;
         if (pPr.Element(W + "pageBreakBefore") is not null) target.PageBreakBefore = true;
+        if (pPr.Element(W + "snapToGrid") is { } snapToGrid)
+        {
+            string? val = Attr(snapToGrid, "val");
+            target.SnapToGrid = val is null || (val != "0" && val != "false" && val != "off");
+        }
 
         if (pPr.Element(W + "numPr") is { } numPr)
         {
