@@ -984,4 +984,116 @@ internal static class VisualSamples
         string bg = $"<p:bg><p:bgPr>{Solid("FFFFFF")}</p:bgPr></p:bg>";
         return RawPptx.Build(shapes.ToString(), 720, 540, backgroundXml: bg);
     }
+
+    /// <summary>X1：阶段 3.1 XLSX 网格与样式样本——列宽/行高、标题合并、表头填充与边框、
+    /// 数字格式（整数/千分位/小数/百分比）、左中右与垂直对齐、自动换行、合计行及隐藏列。</summary>
+    public static MemoryStream BuildXlsx(string sampleId) => sampleId switch
+    {
+        "X1" => BuildX1Sheet(),
+        _ => throw new ArgumentOutOfRangeException(nameof(sampleId), sampleId, "未知 XLSX 样本编号。"),
+    };
+
+    private static MemoryStream BuildX1Sheet()
+    {
+        string styles =
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>" +
+            "<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">" +
+            "<fonts count=\"5\">" +
+            "<font><sz val=\"11\"/><name val=\"Arial\"/></font>" +
+            "<font><b/><sz val=\"14\"/><color rgb=\"FF1F4E79\"/><name val=\"Arial\"/></font>" +
+            "<font><b/><sz val=\"11\"/><color rgb=\"FFFFFFFF\"/><name val=\"Arial\"/></font>" +
+            "<font><b/><sz val=\"11\"/><color rgb=\"FF1F4E79\"/><name val=\"Arial\"/></font>" +
+            "<font><i/><sz val=\"10\"/><color rgb=\"FF595959\"/><name val=\"Arial\"/></font>" +
+            "</fonts>" +
+            "<fills count=\"5\">" +
+            "<fill><patternFill patternType=\"none\"/></fill>" +
+            "<fill><patternFill patternType=\"gray125\"/></fill>" +
+            "<fill><patternFill patternType=\"solid\"><fgColor rgb=\"FF1F4E79\"/></patternFill></fill>" +
+            "<fill><patternFill patternType=\"solid\"><fgColor rgb=\"FFD9E1F2\"/></patternFill></fill>" +
+            "<fill><patternFill patternType=\"solid\"><fgColor rgb=\"FFF2F2F2\"/></patternFill></fill>" +
+            "</fills>" +
+            "<borders count=\"3\">" +
+            "<border><left/><right/><top/><bottom/><diagonal/></border>" +
+            "<border><left style=\"thin\"><color rgb=\"FF8EA9DB\"/></left>" +
+            "<right style=\"thin\"><color rgb=\"FF8EA9DB\"/></right>" +
+            "<top style=\"thin\"><color rgb=\"FF8EA9DB\"/></top>" +
+            "<bottom style=\"thin\"><color rgb=\"FF8EA9DB\"/></bottom><diagonal/></border>" +
+            "<border><left style=\"thin\"><color rgb=\"FF8EA9DB\"/></left>" +
+            "<right style=\"thin\"><color rgb=\"FF8EA9DB\"/></right>" +
+            "<top style=\"thin\"><color rgb=\"FF8EA9DB\"/></top>" +
+            "<bottom style=\"medium\"><color rgb=\"FF1F4E79\"/></bottom><diagonal/></border>" +
+            "</borders>" +
+            "<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>" +
+            "<cellXfs count=\"12\">" +
+            "<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/>" +
+            "<xf numFmtId=\"0\" fontId=\"1\" fillId=\"3\" borderId=\"2\" applyAlignment=\"1\">" +
+            "<alignment horizontal=\"left\" vertical=\"center\"/></xf>" +
+            "<xf numFmtId=\"0\" fontId=\"2\" fillId=\"2\" borderId=\"2\" applyAlignment=\"1\">" +
+            "<alignment horizontal=\"center\" vertical=\"center\"/></xf>" +
+            "<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"1\" applyAlignment=\"1\">" +
+            "<alignment horizontal=\"left\" vertical=\"center\"/></xf>" +
+            "<xf numFmtId=\"3\" fontId=\"0\" fillId=\"0\" borderId=\"1\" applyAlignment=\"1\">" +
+            "<alignment horizontal=\"right\" vertical=\"center\"/></xf>" +
+            "<xf numFmtId=\"4\" fontId=\"0\" fillId=\"0\" borderId=\"1\" applyAlignment=\"1\">" +
+            "<alignment horizontal=\"right\" vertical=\"center\"/></xf>" +
+            "<xf numFmtId=\"9\" fontId=\"0\" fillId=\"0\" borderId=\"1\" applyAlignment=\"1\">" +
+            "<alignment horizontal=\"right\" vertical=\"center\"/></xf>" +
+            "<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"1\" applyAlignment=\"1\">" +
+            "<alignment horizontal=\"left\" vertical=\"top\" wrapText=\"1\"/></xf>" +
+            "<xf numFmtId=\"0\" fontId=\"3\" fillId=\"3\" borderId=\"2\" applyAlignment=\"1\">" +
+            "<alignment horizontal=\"left\" vertical=\"center\"/></xf>" +
+            "<xf numFmtId=\"0\" fontId=\"4\" fillId=\"0\" borderId=\"0\"/>" +
+            "<xf numFmtId=\"3\" fontId=\"3\" fillId=\"3\" borderId=\"2\" applyAlignment=\"1\">" +
+            "<alignment horizontal=\"right\" vertical=\"center\"/></xf>" +
+            "<xf numFmtId=\"4\" fontId=\"3\" fillId=\"3\" borderId=\"2\" applyAlignment=\"1\">" +
+            "<alignment horizontal=\"right\" vertical=\"center\"/></xf>" +
+            "</cellXfs></styleSheet>";
+
+        string T(string r, string text, int s = 3)
+            => $"<c r=\"{r}\" t=\"inlineStr\" s=\"{s}\"><is><t>{text}</t></is></c>";
+        string N(string r, string value, int s = 4)
+            => $"<c r=\"{r}\" s=\"{s}\"><v>{value}</v></c>";
+        string RowXml(int r, double ht, params string[] cells)
+            => $"<row r=\"{r}\" ht=\"{ht}\">{string.Concat(cells)}</row>";
+
+        var rows = new StringBuilder();
+        rows.Append(RowXml(1, 30, T("A1", "XLSX 视觉基线样本 X1 · 网格与样式", 1)));
+        rows.Append(RowXml(2, 26,
+            T("A2", "区域", 2), T("B2", "产品线", 2), T("C2", "数量", 2),
+            T("D2", "完成率", 2), T("E2", "金额（元）", 2), T("F2", "备注说明", 2)));
+        rows.Append(RowXml(3, 48,
+            T("A3", "华东"), T("B3", "企业服务"), N("C3", "1280"), N("D3", "0.86", 6),
+            N("E3", "128450.5", 5), T("F3", "重点客户续约与新增并行，增长 18%，账期稳定。", 7)));
+        rows.Append(RowXml(4, 34,
+            T("A4", "华南"), T("B4", "云平台"), N("C4", "960"), N("D4", "0.72", 6),
+            N("E4", "96320", 5), T("F4", "标准合同，按季度结算", 7)));
+        rows.Append(RowXml(5, 34,
+            T("A5", "华北"), T("B5", "数据服务"), N("C5", "740"), N("D5", "0.93", 6),
+            N("E5", "74180.25", 5), T("F5", "回款周期缩短，重点项目交付顺利", 7)));
+        rows.Append(RowXml(6, 26,
+            T("A6", "合计（跨区域汇总）", 8), T("B6", "", 8), N("C6", "2980", 10),
+            T("D6", "", 8), N("E6", "298950.75", 11), T("F6", "合并单元格示例", 8)));
+        rows.Append(RowXml(8, 20, T("A8", "说明：3.1 支持列宽/行高、基础数字格式、填充与边框、对齐、换行与合并单元格。", 9)));
+
+        string sheetXml =
+            "<sheetFormatPr defaultColWidth=\"8.43\" defaultRowHeight=\"15\"/>" +
+            "<cols>" +
+            "<col min=\"1\" max=\"1\" width=\"14\" customWidth=\"1\"/>" +
+            "<col min=\"2\" max=\"2\" width=\"18\" customWidth=\"1\"/>" +
+            "<col min=\"3\" max=\"3\" width=\"12\" customWidth=\"1\"/>" +
+            "<col min=\"4\" max=\"4\" width=\"12\" customWidth=\"1\"/>" +
+            "<col min=\"5\" max=\"5\" width=\"14\" customWidth=\"1\"/>" +
+            "<col min=\"6\" max=\"6\" width=\"18\" customWidth=\"1\"/>" +
+            "</cols>" +
+            $"<sheetData>{rows}</sheetData>" +
+            "<mergeCells count=\"2\">" +
+            "<mergeCell ref=\"A1:F1\"/><mergeCell ref=\"A6:B6\"/>" +
+            "</mergeCells>" +
+            "<pageMargins left=\"0.5\" right=\"0.5\" top=\"0.6\" bottom=\"0.6\" header=\"0.3\" footer=\"0.3\"/>" +
+            "<pageSetup paperSize=\"9\" orientation=\"portrait\" scale=\"100\"/>" +
+            "<printOptions gridLines=\"0\"/>";
+
+        return RawXlsx.Build(new[] { new RawXlsxSheet("季度汇总", sheetXml) },
+            new RawXlsxOptions(StylesXml: styles));
+    }
 }

@@ -59,6 +59,17 @@ public sealed class VisualRegressionTests
         AssertVisualBaselines(sampleId, pdf.ToArray(), 1);
     }
 
+    /// <summary>XLSX 阶段视觉基线：X1（3.1 网格、样式、数字格式、换行与合并单元格）。</summary>
+    [Theory]
+    [InlineData("X1")]
+    public void Xlsx_Samples_MatchVisualBaselines(string sampleId)
+    {
+        using var xlsx = VisualSamples.BuildXlsx(sampleId);
+        using var pdf = new MemoryStream();
+        XlsxConverter.Convert(xlsx, pdf);
+        AssertVisualBaselines(sampleId, pdf.ToArray(), 1);
+    }
+
     private void AssertVisualBaselines(string sampleId, byte[] bytes, int expectedPages)
     {
         var pages = PdfiumHelper.RenderPagesRgb(bytes, RenderDpi);

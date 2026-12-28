@@ -1,0 +1,579 @@
+using System.Globalization;
+using System.IO.Compression;
+using System.Text;
+using System.Xml;
+using System.Xml.Linq;
+using DocumentFormat.OpenXml.Packaging;
+using Transtopdf.Core;
+
+namespace Transtopdf.Xlsx;
+
+/// <summary>
+/// XLSX 包解析入口：ZIP 安全校验后经 OpenXml 关系读取 workbook / styles / sharedStrings / worksheet，
+/// 产出与几何无关的 WorkbookModel（3.1 范围）。
+/// </summary>
+internal static class XlsxParser
+{
+    internal static readonly XNamespace X = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    internal static readonly XNamespace R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+
+    private const int MaxCol = 16384;
+    private const int MaxRow = 1048576;
+    private const double PointsPerInch = 72.0;
+
+    public static WorkbookModel Parse(Stream xlsx, ConversionOptions options, WarningSink warnings)
+    {
+        if (xlsx is null) throw new ArgumentNullException(nameof(xlsx));
+        if (options is null) throw new ArgumentNullException(nameof(options));
+
+        byte[] packageBytes = ReadBounded(xlsx, options);
+        ValidateZip(packageBytes, options);
+
+        using var ms = new MemoryStream(packageBytes, writable: false);
+        using var package = SpreadsheetDocument.Open(ms, false);
+        var workbookPart = package.WorkbookPart
+            ?? throw new ConversionException("XLSX 缺少工作簿部件 xl/workbook.xml。");
+        var wbRoot = LoadPart(workbookPart)?.Root;
+        if (wbRoot is null || wbRoot.Name != X + "workbook")
+            throw new ConversionException("XLSX 工作簿部件为空或格式无效。");
+
+        var styles = ParseStyles(workbookPart.WorkbookStylesPart, warnings);
+        var sharedStrings = ParseSharedStrings(workbookPart.SharedStringTablePart, warnings);
+        bool date1904 = Attr(wbRoot.Element(X + "workbookPr"), "date1904") is "1" or "true";
+        var model = new WorkbookModel { Date1904 = date1904, Styles = styles };
+
+        // definedNames 中 Print_Area 按 localSheetId 挂到对应工作表
+        var printAreas = new Dictionary<int, string>();
+        foreach (var dn in wbRoot.Element(X + "definedNames")?.Elements(X + "definedName")
+                 ?? Enumerable.Empty<XElement>())
+        {
+            if (Attr(dn, "name") != "_xlnm.Print_Area") continue;
+            int localSheetId = (int)AttrDouble(dn, "localSheetId");
+            string? value = dn.Value?.Trim();
+            if (!string.IsNullOrEmpty(value)) printAreas[localSheetId] = value;
+        }
+
+        int sheetIndex = 0;
+        foreach (var sheet in wbRoot.Element(X + "sheets")?.Elements(X + "sheet") ?? Enumerable.Empty<XElement>())
+        {
+            string name = Attr(sheet, "name") ?? $"Sheet{sheetIndex + 1}";
+            string state = Attr(sheet, "state") ?? "visible";
+            if (state != "visible")
+            {
+                warnings.Add($"已跳过隐藏工作表（{name}，state={state}）。");
+                sheetIndex++;
+                continue;
+            }
+            string? rId = Attr(sheet, R + "id");
+            WorksheetPart? wsPart = null;
+            if (!string.IsNullOrEmpty(rId))
+            {
+                try { wsPart = workbookPart.GetPartById(rId) as WorksheetPart; }
+                catch (Exception ex) when (ex is ArgumentOutOfRangeException or KeyNotFoundException or InvalidOperationException)
+                {
+                    wsPart = null;
+                }
+            }
+            if (wsPart is null)
+            {
+                warnings.Add($"无法解析工作表关系（{name}），已跳过。");
+                sheetIndex++;
+                continue;
+            }
+            var ws = ParseWorksheet(wsPart, sheetIndex, name, styles, sharedStrings,
+                printAreas.GetValueOrDefault(sheetIndex), warnings);
+            if (ws is not null) model.Sheets.Add(ws);
+            sheetIndex++;
+        }
+
+        if (model.Sheets.Count == 0)
+            throw new ConversionException("XLSX 不包含可导出的工作表。");
+        return model;
+    }
+
+    // ---------------- 样式表 ----------------
+
+    private static StyleTable ParseStyles(WorkbookStylesPart? part, WarningSink warnings)
+    {
+        var table = new StyleTable();
+        var root = LoadPart(part)?.Root;
+        if (root is null || root.Name != X + "styleSheet")
+        {
+            warnings.Add("XLSX 缺少样式表（xl/styles.xml），按默认样式绘制。");
+            table.CellXfs.Add(new CellStyleModel());
+            return table;
+        }
+
+        foreach (var nf in root.Element(X + "numFmts")?.Elements(X + "numFmt") ?? Enumerable.Empty<XElement>())
+        {
+            int id = (int)AttrDouble(nf, "numFmtId", -1);
+            if (id >= 0) table.CustomNumFmts[id] = Attr(nf, "formatCode") ?? string.Empty;
+        }
+
+        var fonts = new List<FontStyle>();
+        foreach (var font in root.Element(X + "fonts")?.Elements(X + "font") ?? Enumerable.Empty<XElement>())
+            fonts.Add(ParseFont(font));
+        if (fonts.Count == 0) fonts.Add(new FontStyle());
+
+        var fills = new List<PdfColor?>();
+        int fillIndex = 0;
+        foreach (var fill in root.Element(X + "fills")?.Elements(X + "fill") ?? Enumerable.Empty<XElement>())
+        {
+            PdfColor? color = null;
+            // 索引 0/1 为保留值：0 无填充，1 gray125
+            if (fillIndex >= 2)
+            {
+                var pattern = fill.Element(X + "patternFill");
+                string type = Attr(pattern, "patternType") ?? "none";
+                if (type != "none")
+                {
+                    if (type != "solid")
+                        warnings.Add("非纯色单元格填充（patternFill）按前景色近似。");
+                    color = ParseColor(pattern?.Element(X + "fgColor"));
+                }
+            }
+            fills.Add(color);
+            fillIndex++;
+        }
+
+        var borders = new List<CellBorders>();
+        foreach (var border in root.Element(X + "borders")?.Elements(X + "border") ?? Enumerable.Empty<XElement>())
+        {
+            borders.Add(new CellBorders(
+                ParseBorder(border.Element(X + "left"), warnings),
+                ParseBorder(border.Element(X + "right"), warnings),
+                ParseBorder(border.Element(X + "top"), warnings),
+                ParseBorder(border.Element(X + "bottom"), warnings)));
+            if (Attr(border, "diagonalUp") is "1" or "true" || Attr(border, "diagonalDown") is "1" or "true")
+                warnings.Add("单元格对角边框暂不支持，已忽略。");
+        }
+
+        foreach (var xf in root.Element(X + "cellXfs")?.Elements(X + "xf") ?? Enumerable.Empty<XElement>())
+        {
+            int numFmtId = (int)AttrDouble(xf, "numFmtId");
+            int fontId = (int)AttrDouble(xf, "fontId");
+            int fillId = (int)AttrDouble(xf, "fillId");
+            int borderId = (int)AttrDouble(xf, "borderId");
+            var align = xf.Element(X + "alignment");
+            string? code = table.CustomNumFmts.GetValueOrDefault(numFmtId);
+            table.CellXfs.Add(new CellStyleModel
+            {
+                NumFmtId = numFmtId,
+                NumFmtCode = code,
+                Font = fontId >= 0 && fontId < fonts.Count ? fonts[fontId] : new FontStyle(),
+                Fill = fillId >= 0 && fillId < fills.Count ? fills[fillId] : null,
+                Borders = borderId >= 0 && borderId < borders.Count ? borders[borderId] : CellBorders.Empty,
+                Alignment = new CellAlignment(
+                    Attr(align, "horizontal"),
+                    Attr(align, "vertical"),
+                    Attr(align, "wrapText") is "1" or "true",
+                    Attr(align, "shrinkToFit") is "1" or "true",
+                    (int)AttrDouble(align, "indent"),
+                    (int)AttrDouble(align, "textRotation")),
+            });
+        }
+        if (table.CellXfs.Count == 0)
+            table.CellXfs.Add(new CellStyleModel());
+        return table;
+    }
+
+    private static FontStyle ParseFont(XElement font)
+    {
+        double size = AttrDouble(font.Element(X + "sz"), "val", 11);
+        if (size <= 0) size = 11;
+        return new FontStyle(
+            Attr(font.Element(X + "name"), "val"),
+            size,
+            font.Element(X + "b") is not null && ParseOnOff(font.Element(X + "b")),
+            font.Element(X + "i") is not null && ParseOnOff(font.Element(X + "i")),
+            font.Element(X + "u") is not null && Attr(font.Element(X + "u"), "val") != "none",
+            font.Element(X + "strike") is not null && ParseOnOff(font.Element(X + "strike")),
+            ParseColor(font.Element(X + "color")));
+    }
+
+    private static CellBorder? ParseBorder(XElement? side, WarningSink warnings)
+    {
+        if (side is null) return null;
+        string style = Attr(side, "style") ?? "none";
+        if (style == "none") return null;
+        double width = style switch
+        {
+            "hair" => 0.25,
+            "thin" or "dashed" or "dotted" or "dashDot" or "dashDotDot" or "slash" or "mediumDashDot" or "mediumDashed" => 0.5,
+            "medium" or "double" or "mediumDashDotDot" => 1.5,
+            "thick" => 2.5,
+            _ => 0.5,
+        };
+        if (style == "double") warnings.Add("双线单元格边框（double）按单线近似。");
+        if (style is "dashed" or "dotted" or "dashDot" or "dashDotDot")
+            warnings.Add("虚线/点线单元格边框按实线近似。");
+        return new CellBorder(width, ParseColor(side.Element(X + "color")) ?? PdfColor.Black);
+    }
+
+    private static PdfColor? ParseColor(XElement? element)
+    {
+        if (element is null) return null;
+        string? rgb = Attr(element, "rgb");
+        if (!string.IsNullOrWhiteSpace(rgb) && rgb.Length >= 6)
+            return ParseHexColor(rgb[^6..]);
+        string? indexed = Attr(element, "indexed");
+        if (indexed is "64" or "0") return null; // 自动/无颜色
+        return null;
+    }
+
+    private static bool ParseOnOff(XElement? element)
+    {
+        string? val = Attr(element, "val");
+        return val is null || val is "1" or "true" or "on";
+    }
+
+    // ---------------- 共享字符串 ----------------
+
+    private static List<string> ParseSharedStrings(SharedStringTablePart? part, WarningSink warnings)
+    {
+        var list = new List<string>();
+        var root = LoadPart(part)?.Root;
+        if (root is null || root.Name != X + "sst") return list;
+        foreach (var si in root.Elements(X + "si"))
+        {
+            // x:si 可能是 x:t 或若干 x:r/x:t，必须按文档顺序拼接富文本
+            var sb = new StringBuilder();
+            foreach (var t in si.Descendants(X + "t")) sb.Append(t.Value);
+            list.Add(sb.ToString());
+        }
+        return list;
+    }
+
+    // ---------------- 工作表 ----------------
+
+    private static SheetModel? ParseWorksheet(WorksheetPart part, int index, string name,
+        StyleTable styles, List<string> sharedStrings, string? printArea, WarningSink warnings)
+    {
+        var root = LoadPart(part)?.Root;
+        if (root is null || root.Name != X + "worksheet")
+        {
+            warnings.Add($"工作表部件为空或格式无效（{name}），已跳过。");
+            return null;
+        }
+        var fmt = root.Element(X + "sheetFormatPr");
+        double defaultWidth = AttrDouble(fmt, "defaultColWidth", 8.43);
+        double defaultHeight = AttrDouble(fmt, "defaultRowHeight", 15);
+        if (defaultWidth <= 0) defaultWidth = 8.43;
+        if (defaultHeight <= 0) defaultHeight = 15;
+
+        var sheet = new SheetModel
+        {
+            Name = name,
+            Index = index,
+            DefaultColWidth = defaultWidth,
+            DefaultRowHeight = defaultHeight,
+            PrintArea = printArea,
+        };
+        ParsePageSetup(root, sheet.PageSetup, warnings);
+
+        foreach (var col in root.Element(X + "cols")?.Elements(X + "col") ?? Enumerable.Empty<XElement>())
+        {
+            int min = (int)AttrDouble(col, "min", 1);
+            int max = (int)AttrDouble(col, "max", min);
+            if (min < 1 || max > MaxCol || max < min)
+            {
+                warnings.Add($"列定义范围无效（{min}..{max}），已忽略。");
+                continue;
+            }
+            sheet.Columns.Add(new ColumnRange(min, max, AttrDouble(col, "width", defaultWidth),
+                Attr(col, "hidden") is "1" or "true"));
+        }
+
+        int lastRow = 0, lastCol = 0;
+        int cellCount = 0;
+        const int maxCells = 500_000;
+        foreach (var rowEl in root.Element(X + "sheetData")?.Elements(X + "row") ?? Enumerable.Empty<XElement>())
+        {
+            int r = (int)AttrDouble(rowEl, "r", lastRow + 1);
+            if (r < 1 || r > MaxRow)
+            {
+                warnings.Add($"行号 {r} 超出允许范围，已跳过。");
+                continue;
+            }
+            double h = AttrDouble(rowEl, "ht", defaultHeight);
+            if (h <= 0) h = defaultHeight;
+            sheet.Rows[r] = new RowModel
+            {
+                Index = r,
+                Height = h,
+                Hidden = Attr(rowEl, "hidden") is "1" or "true",
+            };
+            lastRow = Math.Max(lastRow, r);
+            int c = 0;
+            foreach (var cellEl in rowEl.Elements(X + "c"))
+            {
+                string? refText = Attr(cellEl, "r");
+                int row, col;
+                if (!string.IsNullOrEmpty(refText))
+                {
+                    if (!TryParseCellRef(refText, out row, out col))
+                    {
+                        warnings.Add($"单元格引用 {refText} 无效或越界，已跳过。");
+                        continue;
+                    }
+                }
+                else
+                {
+                    row = r;
+                    col = c + 1;
+                }
+                if (col > MaxCol)
+                {
+                    warnings.Add($"单元格列号 {col} 超出允许范围，已跳过。");
+                    continue;
+                }
+                c = col;
+                lastCol = Math.Max(lastCol, col);
+                if (++cellCount > maxCells)
+                    throw new ConversionException("XLSX 单元格数量超过安全上限。");
+                sheet.Cells[(row, col)] = ParseCell(cellEl, row, col, styles, sharedStrings, warnings);
+            }
+        }
+        sheet.MaxRow = Math.Max(sheet.MaxRow, lastRow);
+        sheet.MaxCol = Math.Max(sheet.MaxCol, lastCol);
+
+        foreach (var merge in root.Element(X + "mergeCells")?.Elements(X + "mergeCell") ?? Enumerable.Empty<XElement>())
+        {
+            string? refText = Attr(merge, "ref");
+            if (string.IsNullOrEmpty(refText) || !TryParseRange(refText, out int r1, out int r2, out int c1, out int c2))
+            {
+                warnings.Add($"合并单元格区域 {refText} 无效或越界，已跳过。");
+                continue;
+            }
+            sheet.Merges.Add(new MergedRange(r1, r2, c1, c2));
+            sheet.MaxRow = Math.Max(sheet.MaxRow, r2);
+            sheet.MaxCol = Math.Max(sheet.MaxCol, c2);
+        }
+        if (sheet.MaxRow == 0) sheet.MaxRow = 1;
+        if (sheet.MaxCol == 0) sheet.MaxCol = 1;
+
+        if (root.Element(X + "headerFooter") is not null ||
+            root.Element(X + "rowBreaks") is not null || root.Element(X + "colBreaks") is not null)
+            warnings.Add("页眉页脚与手动分页符将在后续阶段支持，当前按默认分页绘制。");
+        if (root.Element(X + "drawing") is not null)
+            warnings.Add("工作表绘图对象（单元格图片/图表/形状）暂不支持，已忽略。");
+        return sheet;
+    }
+
+    private static CellModel ParseCell(XElement cellEl, int row, int col, StyleTable styles,
+        List<string> sharedStrings, WarningSink warnings)
+    {
+        string type = Attr(cellEl, "t") ?? "n";
+        int styleIndex = (int)AttrDouble(cellEl, "s");
+        string? v = cellEl.Element(X + "v")?.Value;
+        bool isNumber = false;
+        double numberValue = 0;
+        string text = string.Empty;
+
+        switch (type)
+        {
+            case "s":
+                if (int.TryParse(v, NumberStyles.Integer, Inv, out int sstIdx) && sstIdx >= 0 && sstIdx < sharedStrings.Count)
+                    text = sharedStrings[sstIdx];
+                else
+                    warnings.Add("共享字符串索引无效，已按空文本处理。");
+                break;
+            case "inlineStr":
+                var sb = new StringBuilder();
+                foreach (var t in cellEl.Element(X + "is")?.Descendants(X + "t") ?? Enumerable.Empty<XElement>())
+                    sb.Append(t.Value);
+                text = sb.ToString();
+                break;
+            case "b":
+                text = v is "1" or "true" ? "TRUE" : "FALSE";
+                break;
+            case "e":
+                text = v ?? string.Empty;
+                break;
+            case "str":
+                text = v ?? string.Empty;
+                break;
+            default:
+                if (cellEl.Element(X + "f") is not null && string.IsNullOrEmpty(v))
+                    warnings.Add("公式缺少缓存值，按空单元格渲染。");
+                if (!string.IsNullOrEmpty(v) && double.TryParse(v, NumberStyles.Float, Inv, out numberValue))
+                {
+                    isNumber = true;
+                    text = v!;
+                }
+                else
+                {
+                    text = v ?? string.Empty;
+                }
+                break;
+        }
+        return new CellModel
+        {
+            Row = row,
+            Col = col,
+            Text = text,
+            IsNumber = isNumber,
+            NumberValue = numberValue,
+            StyleIndex = styleIndex >= 0 && styleIndex < styles.CellXfs.Count ? styleIndex : 0,
+        };
+    }
+
+    private static void ParsePageSetup(XElement root, PageSetupModel page, WarningSink warnings)
+    {
+        double fitToPageFlag = AttrDouble(root.Element(X + "sheetPr")?.Element(X + "pageSetUpPr"), "fitToPage");
+        page.FitToPage = fitToPageFlag is 1 or 2;
+        var margins = root.Element(X + "pageMargins");
+        if (margins is not null)
+        {
+            page.LeftMargin = Math.Max(0, AttrDouble(margins, "left", 0.7)) * PointsPerInch;
+            page.RightMargin = Math.Max(0, AttrDouble(margins, "right", 0.7)) * PointsPerInch;
+            page.TopMargin = Math.Max(0, AttrDouble(margins, "top", 0.75)) * PointsPerInch;
+            page.BottomMargin = Math.Max(0, AttrDouble(margins, "bottom", 0.75)) * PointsPerInch;
+        }
+        var setup = root.Element(X + "pageSetup");
+        if (setup is not null)
+        {
+            int paperSize = (int)AttrDouble(setup, "paperSize", 9);
+            (page.PaperWidth, page.PaperHeight) = paperSize switch
+            {
+                1 => (612.0, 792.0),      // Letter
+                8 => (841.89, 1190.55),   // A3
+                9 => (595.28, 841.89),    // A4
+                11 => (419.53, 595.28),   // A5
+                _ => WarnPaperSize(paperSize, warnings),
+            };
+            page.Landscape = Attr(setup, "orientation") == "landscape";
+            double scale = AttrDouble(setup, "scale", 100);
+            if (scale > 0) page.Scale = Math.Clamp(scale / 100.0, 0.1, 4.0);
+            int fitW = (int)AttrDouble(setup, "fitToWidth", 1);
+            int fitH = (int)AttrDouble(setup, "fitToHeight", 1);
+            page.FitToWidth = fitW <= 0 ? 0 : fitW;
+            page.FitToHeight = fitH <= 0 ? 0 : fitH;
+            page.PageOrderDownThenOver = Attr(setup, "pageOrder") != "overThenDown";
+        }
+        if (page.Landscape)
+            (page.PaperWidth, page.PaperHeight) = (page.PaperHeight, page.PaperWidth);
+        var printOptions = root.Element(X + "printOptions");
+        page.GridLines = Attr(printOptions, "gridLines") is "1" or "true";
+    }
+
+    private static (double, double) WarnPaperSize(int paperSize, WarningSink warnings)
+    {
+        warnings.Add($"未知纸张尺寸 paperSize={paperSize}，已按 A4 处理。");
+        return (595.28, 841.89);
+    }
+
+    // ---------------- 单元格引用与安全 ----------------
+
+    internal static bool TryParseCellRef(string reference, out int row, out int col)
+    {
+        row = 0; col = 0;
+        int i = 0;
+        while (i < reference.Length && char.IsAsciiLetterUpper(reference[i]))
+        {
+            col = col * 26 + (reference[i] - 'A' + 1);
+            if (col > MaxCol) return false;
+            i++;
+        }
+        if (i == 0 || i == reference.Length) return false;
+        if (!int.TryParse(reference.AsSpan(i), NumberStyles.None, Inv, out row)) return false;
+        return row >= 1 && row <= MaxRow && col >= 1 && col <= MaxCol;
+    }
+
+    private static bool TryParseRange(string reference, out int r1, out int r2, out int c1, out int c2)
+    {
+        r1 = r2 = c1 = c2 = 0;
+        string[] parts = reference.Split('!');
+        string range = parts[^1].Replace("$", string.Empty);
+        string[] ends = range.Split(':');
+        if (ends.Length != 2) return false;
+        if (!TryParseCellRef(ends[0], out r1, out c1) || !TryParseCellRef(ends[1], out r2, out c2))
+            return false;
+        if (r1 > r2) (r1, r2) = (r2, r1);
+        if (c1 > c2) (c1, c2) = (c2, c1);
+        return true;
+    }
+
+    // ---------------- 基础工具 ----------------
+
+    internal static double AttrDouble(XElement? element, string name, double fallback = 0)
+    {
+        string? raw = Attr(element, name);
+        return double.TryParse(raw, NumberStyles.Float, Inv, out double value) ? value : fallback;
+    }
+
+    internal static string? Attr(XElement? element, string name) => element?.Attribute(name)?.Value;
+    internal static string? Attr(XElement? element, XName name) => element?.Attribute(name)?.Value;
+
+    internal static PdfColor? ParseHexColor(string? hex)
+    {
+        if (string.IsNullOrWhiteSpace(hex) || hex.Length != 6) return null;
+        if (!byte.TryParse(hex.AsSpan(0, 2), NumberStyles.HexNumber, Inv, out byte r) ||
+            !byte.TryParse(hex.AsSpan(2, 2), NumberStyles.HexNumber, Inv, out byte g) ||
+            !byte.TryParse(hex.AsSpan(4, 2), NumberStyles.HexNumber, Inv, out byte b))
+            return null;
+        return new PdfColor(r, g, b);
+    }
+
+    private static byte[] ReadBounded(Stream input, ConversionOptions options)
+        => ReadBounded(input, Math.Max(1024, options.MaxTotalUncompressedBytes));
+
+    private static byte[] ReadBounded(Stream input, long maxBytes)
+    {
+        using var ms = new MemoryStream();
+        byte[] buffer = new byte[81920];
+        long total = 0;
+        int read;
+        while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            total += read;
+            if (total > maxBytes)
+                throw new ConversionException("XLSX 内容超过允许的最大体积上限。");
+            ms.Write(buffer, 0, read);
+        }
+        return ms.ToArray();
+    }
+
+    private static void ValidateZip(byte[] data, ConversionOptions options)
+    {
+        try
+        {
+            using var archive = new ZipArchive(new MemoryStream(data, writable: false), ZipArchiveMode.Read);
+            if (archive.Entries.Count > options.MaxZipEntries)
+                throw new ConversionException("XLSX ZIP 条目数超过安全上限。");
+            long totalUncompressed = 0;
+            foreach (var entry in archive.Entries)
+            {
+                string name = entry.FullName.Replace('\\', '/');
+                if (name.StartsWith("/", StringComparison.Ordinal) ||
+                    name.Contains("..", StringComparison.Ordinal) ||
+                    name.Contains(':'))
+                    throw new ConversionException("XLSX ZIP 包含非法条目路径。");
+                if (entry.Length > options.MaxUncompressedEntryBytes)
+                    throw new ConversionException("XLSX ZIP 单条目解压大小超过安全上限。");
+                totalUncompressed += entry.Length;
+                if (totalUncompressed > options.MaxTotalUncompressedBytes)
+                    throw new ConversionException("XLSX ZIP 总解压大小超过安全上限。");
+            }
+        }
+        catch (InvalidDataException ex)
+        {
+            throw new ConversionException("XLSX 不是有效的 ZIP/OOXML 包。", ex);
+        }
+    }
+
+    internal static XDocument? LoadPart(OpenXmlPart? part)
+    {
+        if (part is null) return null;
+        using var stream = part.GetStream(FileMode.Open, FileAccess.Read);
+        var settings = new XmlReaderSettings
+        {
+            DtdProcessing = DtdProcessing.Prohibit,
+            XmlResolver = null,
+            MaxCharactersInDocument = 50_000_000,
+        };
+        using var reader = XmlReader.Create(stream, settings);
+        return XDocument.Load(reader);
+    }
+}
