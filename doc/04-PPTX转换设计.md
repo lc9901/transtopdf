@@ -2,7 +2,7 @@
 
 本文档定义 PPTX → PDF 的分层、数据模型、布局规则边界、对象范围与公开 API 契约。OOXML 元素映射与硬事实见 `.ai/modules/pptx.md`，PDF 输出与字体裁剪细节见 `.ai/modules/pdf-backend.md`。
 
-状态：2026-12-28 起草（D15 启动阶段 2）；**2.1 已实现并验证**（见 §6.1），2.2 起按本设计继续；公开 API 与项目结构已于 2026-12-28 获用户确认，Core 绘制指令扩展（§5）在 2.3 前另行请示。
+状态：2026-12-28 起草（D15 启动阶段 2）；**2.1、2.2 已实现并验证**（见 §6.1/§6.2）；按 D16「最常见 PPTX 内容满足要求」标准，接下来只做 2.3a（表格与组合），随后转入 XLSX，§5 的 Core 绘制指令扩展不再排期（低频项见 `PROGRESS.md`「未来扩展（PPTX）」）。
 
 ---
 
@@ -96,15 +96,13 @@ pptx (ZIP/OOXML)
 - 隐藏幻灯片 `p:sld@show="0"` 跳过并告警；`p:graphicFrame` 的图表/SmartArt/OLE 按 `ImageFallbackPolicy` 占位（灰框）/跳过/抛 `ConversionException`；图片格式不支持同样走该策略。
 - 测试：`PptxConverterTests` 14 项 + `VisualRegressionTests.Pptx_P1_MatchesVisualBaseline`（`tests/baselines/P1-p1.png`）。P1 实测：1 页 / PDF 58,294 B / 字体流压缩 50,394 B、解压 514,784 B（720×540pt @150DPI 渲染 1500×1125）。
 
-**2.2（主题与继承）**：`theme1.xml`、`slideMaster`/`slideLayout` 占位符几何与 `p:txStyles`；`schemeClr` 变换与主题字体；项目符号/自动编号与多级缩进；行距/段前段后；`normAutofit`/`spAutoFit` 基础策略；`p:style` 主题引用；`bgRef`。
+**2.2（主题与继承，已实现 2026-12-28）**：新增 `SlideStyleResolver` 解析 `theme1.xml`（`clrScheme`/`fontScheme`/`fmtScheme`）、`p:clrMap`/`p:clrMapOvr`、颜色变换与主题字体；`slide`→`layout`→`master` 背景/`bgRef`、占位符几何/`bodyPr`/`lstStyle`/`p:style` 与 `p:txStyles` 继承；项目符号与自动编号、多级缩进、百分比段距、`normAutofit` 字号缩放、`a:hlinkClick` 链接注释；P2 视觉样本与 `PptxStyleTests` 13 项。实测：1 页 / PDF 53,789 B / 字体流压缩 46,947 B、解压 511,056 B；全量 140/140 通过。
 
-**2.3（表格与几何）**：`a:tbl`；`p:grpSp` 坐标变换；`rot`/`flip`；预设几何全集与 `a:custGeom`；线条虚线与箭头；渐变近似；图片裁剪；P2 样本。需要 §5 的路径/变换/透明度指令扩展。
+**2.3a（表格与组合，D16 范围内待做）**：`a:tbl` 单元格排版（列宽、行高自动增高、边框底纹、`gridSpan`/`rowSpan`）、`p:grpSp` 子坐标变换（`chOff`/`chExt`），新增 P3 视觉样本；不扩展 Core IR。
 
-**2.4（图表与链接）**：`a:hlinkClick` 输出 `PdfLinkAnnotation`（协议白名单复用 `LinkUriPolicy`）；`c:chart` 柱/折线/饼图基础绘制（视真实样本需求）；SmartArt/OLE/媒体保持占位告警；P1–Pn 基线。
+**D16 未来扩展（原 2.3/2.4 低频项）**：精确非矩形几何与 `a:custGeom`、`rot`/`flip` 全支持、透明度与渐变精确渲染、线条虚线与箭头（需 §5 的 Core 扩展）；`c:chart` 真实绘制、SmartArt/OLE/媒体、3D/阴影/发光、艺术字变形、竖排文本、备注页导出、动画/切换。详见 `PROGRESS.md`「未来扩展（PPTX）」P1–P11。
 
-**二期/未来扩展**：图表全类型、SmartArt 解析与绘制、3D 效果与阴影、艺术字变形、竖排文本、备注页导出选项、音视频与媒体、动画/切换（静态输出已定）、嵌入对象编辑态。
-
-**降级/占位**：图表、SmartArt、OLE、媒体、阴影/发光/3D、渐变（线性近似）、竖向文本框、`alphaModFix`。
+**降级/占位**：图表、SmartArt、OLE、媒体、阴影/发光/3D、渐变（首色标纯色）、非矩形预设几何（外接矩形）、竖向文本框、`alphaModFix`。
 
 **不做**：宏、ActiveX、动画/切换输出、外部数据连接。
 

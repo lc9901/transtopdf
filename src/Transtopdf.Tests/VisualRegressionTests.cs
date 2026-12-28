@@ -46,14 +46,16 @@ public sealed class VisualRegressionTests
         AssertVisualBaselines(sampleId, pdf.ToArray(), expectedPages);
     }
 
-    /// <summary>PPTX 阶段视觉基线：P1（阶段 2.1 基础幻灯片）。</summary>
-    [Fact]
-    public void Pptx_P1_MatchesVisualBaseline()
+    /// <summary>PPTX 阶段视觉基线：P1（2.1 基础幻灯片）、P2（2.2 主题与继承）。</summary>
+    [Theory]
+    [InlineData("P1")]
+    [InlineData("P2")]
+    public void Pptx_Samples_MatchVisualBaselines(string sampleId)
     {
-        using var pptx = VisualSamples.BuildPptx("P1");
+        using var pptx = VisualSamples.BuildPptx(sampleId);
         using var pdf = new MemoryStream();
         PptxConverter.Convert(pptx, pdf);
-        AssertVisualBaselines("P1", pdf.ToArray(), 1);
+        AssertVisualBaselines(sampleId, pdf.ToArray(), 1);
     }
 
     private void AssertVisualBaselines(string sampleId, byte[] bytes, int expectedPages)

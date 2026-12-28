@@ -32,10 +32,11 @@ internal sealed class PptxLayoutEngine
         {
             double pageHeight = _model.Height;
             var commands = new List<DrawCommand>();
+            var annotations = new List<PdfLinkAnnotation>();
             DrawBackground(commands, slide.Background, _model.Width, pageHeight);
             foreach (var shape in slide.Shapes)
-                DrawShape(commands, shape, pageHeight);
-            pages.Add(new PdfPage(_model.Width, _model.Height, commands));
+                DrawShape(commands, annotations, shape, pageHeight);
+            pages.Add(new PdfPage(_model.Width, _model.Height, commands, annotations));
         }
         return pages;
     }
@@ -51,15 +52,19 @@ internal sealed class PptxLayoutEngine
             commands.Add(new DrawImageCommand(0, 0, pageWidth, pageHeight, image));
     }
 
-    private void DrawShape(List<DrawCommand> commands, ShapeNode shape, double pageHeight)
+    private void DrawShape(List<DrawCommand> commands, List<PdfLinkAnnotation> annotations, ShapeNode shape, double pageHeight)
     {
+        if (shape is not PlaceholderNode && !string.IsNullOrWhiteSpace(shape.Hyperlink))
+            AddLink(annotations, shape.X, pageHeight - (shape.Y + shape.Height),
+                shape.X + shape.Width, pageHeight - shape.Y, shape.Hyperlink);
+
         switch (shape)
         {
             case PlaceholderNode placeholder:
                 DrawPlaceholder(commands, placeholder, pageHeight);
                 break;
             case AutoShapeNode auto:
-                DrawAutoShape(commands, auto, pageHeight);
+                DrawAutoShape(commands, annotations, auto, pageHeight);
                 break;
             case ConnectorNode connector:
                 WarnRotation(connector.RotationDegrees);
@@ -72,10 +77,17 @@ internal sealed class PptxLayoutEngine
         }
     }
 
+    private void AddLink(List<PdfLinkAnnotation> annotations, double left, double bottom, double right, double top, string? uri)
+    {
+        if (string.IsNullOrWhiteSpace(uri)) return;
+        if (!LinkUriPolicy.TryNormalize(uri, out string normalized)) return;
+        annotations.Add(new PdfLinkAnnotation(left, bottom, right, top, normalized, null));
+    }
+
     private void WarnRotation(double rotationDegrees)
     {
         if (Math.Abs(rotationDegrees) > 1e-6)
-            _warnings.Add("形状旋转（a:xfrm@rot）在 2.1 暂不支持，按未旋转绘制（2.3 实现）。");
+            _warnings.Add("形状旋转（a:xfrm@rot）暂不支持，按未旋转绘制。");
     }
 
     private static void DrawPlaceholder(List<DrawCommand> commands, PlaceholderNode placeholder, double pageHeight)
@@ -87,7 +99,8 @@ internal sealed class PptxLayoutEngine
             null, new PdfColor(160, 160, 160), 0.5));
     }
 
-    private void DrawAutoShape(List<DrawCommand> commands, AutoShapeNode shape, double pageHeight)
+    private void DrawAutoShape(List<DrawCommand> commands, List<PdfLinkAnnotation> annotations,
+        AutoShapeNode shape, double pageHeight)
     {
         WarnRotation(shape.RotationDegrees);
 
@@ -101,7 +114,7 @@ internal sealed class PptxLayoutEngine
         if (shape.Geometry != PresetGeometryKind.Rectangle)
         {
             string geometryName = string.IsNullOrWhiteSpace(shape.PresetName) ? shape.Geometry.ToString() : shape.PresetName!;
-            _warnings.Add($"预设几何 {geometryName} 在 2.1 中按外框矩形绘制（完整几何在 2.3 实现）。");
+            _warnings.Add($"预设几何 {geometryName} 按外框矩形绘制（精确轮廓列为未来扩展）。");
         }
 
         double bottom = pageHeight - (shape.Y + shape.Height);
@@ -110,7 +123,7 @@ internal sealed class PptxLayoutEngine
         if (shape.Line is { } line)
             commands.Add(new DrawRectangleCommand(shape.X, bottom, shape.Width, shape.Height, null, line.Color, line.Width));
         if (shape.Text is { } text)
-            DrawTextBody(commands, text, shape.X, shape.Y, shape.Width, shape.Height, pageHeight);
+            DrawTextBody(commands, annotations, text, shape.X, shape.Y, shape.Width, shape.Height, pageHeight);
     }
 
     private void DrawPicture(List<DrawCommand> commands, PictureNode picture, double pageHeight)
@@ -168,9 +181,10 @@ internal sealed class PptxLayoutEngine
         public bool IsWord { get; }
     }
 
-    private void DrawTextBody(List<DrawCommand> commands, TextBodyModel body,
+    private void DrawTextBody(List<DrawCommand> commands, List<PdfLinkAnnotation> annotations, TextBodyModel body,
         double shapeX, double shapeY, double shapeWidth, double shapeHeight, double pageHeight)
     {
+        body = PrepareAutoFit(body, shapeWidth, shapeHeight);
         double boxLeft = shapeX + body.LeftInset;
         double boxTop = shapeY + body.TopInset;
         double boxWidth = Math.Max(1, shapeWidth - body.LeftInset - body.RightInset);
@@ -205,17 +219,129 @@ internal sealed class PptxLayoutEngine
                 var line = lines[li];
                 double regionLeft = boxLeft + paragraph.MarginLeft;
                 double regionWidth = Math.Max(0, boxWidth - paragraph.MarginLeft);
+                // 悬挂项目符号时，首行正文与后续行统一从 marL 起点排布，符号落在悬挂缩进区
+                bool hangingBullet = li == 0 && !string.IsNullOrEmpty(paragraph.BulletText) && paragraph.Indent < -0.01;
+                double lineIndent = li == 0 && !hangingBullet ? paragraph.Indent : 0;
                 double alignOffset = paragraph.Align switch
                 {
                     TextAlign.Center => Math.Max(0, (regionWidth - line.Width) / 2),
                     TextAlign.Right => Math.Max(0, regionWidth - line.Width),
                     _ => 0,
                 };
-                double lineLeft = (li == 0 ? regionLeft + paragraph.Indent : regionLeft) + alignOffset;
-                EmitLine(commands, line, lineLeft, y, pageHeight);
+                double lineLeft = regionLeft + lineIndent + alignOffset;
+
+                if (li == 0 && !string.IsNullOrEmpty(paragraph.BulletText))
+                    DrawBullet(commands, annotations, paragraph, line, regionLeft, y, pageHeight);
+
+                double extraSpaceWidth = 0;
+                if (paragraph.Align == TextAlign.Justify && li < lines.Count - 1 && regionWidth > line.Width)
+                {
+                    int spaces = line.Pieces.Count(p => p.IsSpace);
+                    if (spaces > 0) extraSpaceWidth = (regionWidth - line.Width) / spaces;
+                }
+                EmitLine(commands, annotations, line, lineLeft, y, pageHeight, extraSpaceWidth);
                 y += line.Height;
             }
             y += paragraph.SpaceAfter;
+        }
+    }
+
+    private TextBodyModel PrepareAutoFit(TextBodyModel body, double boxWidth, double boxHeight)
+    {
+        if (body.AutoFit != AutoFitMode.Norm) return body;
+        double scale = body.FontScale ?? 1.0;
+        if (body.FontScale is null)
+        {
+            double natural = MeasureBodyHeight(body, boxWidth);
+            if (natural > boxHeight && boxHeight > 1 && natural > 1)
+            {
+                scale = Math.Clamp(boxHeight / natural, 0.5, 1.0);
+                _warnings.Add("文本自动缩小（normAutofit 未给 fontScale）按溢出比例估算字号。");
+            }
+        }
+        if (Math.Abs(scale - 1.0) < 1e-4 && body.LineSpacingReduction < 1e-4) return body;
+        return ScaleBody(body, scale);
+    }
+
+    private double MeasureBodyHeight(TextBodyModel body, double boxWidth)
+    {
+        double total = 0;
+        foreach (var paragraph in body.Paragraphs)
+        {
+            var lines = BreakParagraph(paragraph, boxWidth, body.Wrap);
+            total += paragraph.SpaceBefore + paragraph.SpaceAfter;
+            foreach (var line in lines) total += line.Height;
+        }
+        return total;
+    }
+
+    private static TextBodyModel ScaleBody(TextBodyModel body, double scale)
+    {
+        var scaled = new TextBodyModel
+        {
+            LeftInset = body.LeftInset, TopInset = body.TopInset,
+            RightInset = body.RightInset, BottomInset = body.BottomInset,
+            Anchor = body.Anchor, Wrap = body.Wrap,
+        };
+        foreach (var p in body.Paragraphs)
+        {
+            var clone = new TextParagraph
+            {
+                Align = p.Align,
+                Level = p.Level,
+                MarginLeft = p.MarginLeft * scale,
+                Indent = p.Indent * scale,
+                SpaceBefore = p.SpaceBefore * scale,
+                SpaceAfter = p.SpaceAfter * scale,
+                LineSpacingMultiplier = p.LineSpacingMultiplier * (1 - body.LineSpacingReduction),
+                LineSpacingExact = p.LineSpacingExact * scale,
+                DefaultStyle = ScaleStyle(p.DefaultStyle, scale),
+                BulletText = p.BulletText,
+                BulletFont = p.BulletFont,
+                BulletColor = p.BulletColor,
+                Numbering = p.Numbering,
+            };
+            foreach (var inline in p.Inlines)
+                clone.Inlines.Add(inline is TextRun r ? new TextRun(r.Text, ScaleStyle(r.Style, scale)) : inline);
+            scaled.Paragraphs.Add(clone);
+        }
+        return scaled;
+    }
+
+    private static TextStyle ScaleStyle(TextStyle style, double scale)
+        => style with { FontSize = Math.Max(1, style.FontSize * scale) };
+
+    private void DrawBullet(List<DrawCommand> commands, List<PdfLinkAnnotation> annotations,
+        TextParagraph paragraph, TextLine line, double regionLeft, double lineTop, double pageHeight)
+    {
+        string bullet = paragraph.BulletText!;
+        double fontSize = line.MaxFontSize > 0 ? line.MaxFontSize : paragraph.DefaultStyle.FontSize;
+        var style = paragraph.DefaultStyle with
+        {
+            FontSize = fontSize,
+            Color = paragraph.BulletColor ?? paragraph.DefaultStyle.Color,
+            LatinFont = paragraph.BulletFont ?? paragraph.DefaultStyle.LatinFont,
+            EastAsianFont = paragraph.BulletFont ?? paragraph.DefaultStyle.EastAsianFont,
+        };
+        var pieces = ShapeRunTokens(bullet, style);
+        var bulletLine = new TextLine
+        {
+            MaxFontSize = fontSize,
+            Height = line.Height,
+            BaselineOffset = line.BaselineOffset,
+        };
+        bulletLine.Pieces.AddRange(pieces);
+        foreach (var piece in pieces) bulletLine.Width += piece.Width;
+
+        if (paragraph.Indent < -0.01)
+        {
+            // 悬挂缩进：项目符号位于首行缩进区，正文起始位置不变
+            EmitLine(commands, annotations, bulletLine, regionLeft + paragraph.Indent, lineTop, pageHeight, 0);
+        }
+        else
+        {
+            line.Pieces.InsertRange(0, pieces);
+            line.Width += bulletLine.Width;
         }
     }
 
@@ -334,7 +460,8 @@ internal sealed class PptxLayoutEngine
         return result;
     }
 
-    private void EmitLine(List<DrawCommand> commands, TextLine line, double startX, double lineTop, double pageHeight)
+    private void EmitLine(List<DrawCommand> commands, List<PdfLinkAnnotation> annotations,
+        TextLine line, double startX, double lineTop, double pageHeight, double extraSpaceWidth = 0)
     {
         double x = startX;
         double? runX = null;
@@ -363,6 +490,8 @@ internal sealed class PptxLayoutEngine
                     double sy = runBaselineY + runStyle.FontSize * 0.28;
                     commands.Add(new DrawLineCommand(runX.Value, sy, runX.Value + runWidth, sy, runStyle.Color, thickness));
                 }
+                AddLink(annotations, runX.Value, runBaselineY - runStyle.FontSize * 0.9,
+                    runX.Value + runWidth, runBaselineY + runStyle.FontSize * 0.2, runStyle.Hyperlink);
             }
             runX = null;
             runWidth = 0;
@@ -385,10 +514,11 @@ internal sealed class PptxLayoutEngine
                 && runStyle.Color == piece.Style.Color
                 && runStyle.Underline == piece.Style.Underline
                 && runStyle.Strike == piece.Style.Strike
+                && runStyle.Hyperlink == piece.Style.Hyperlink
                 && Math.Abs(runStyle.BaselineFraction - piece.Style.BaselineFraction) < 1e-9
                 && Math.Abs(runBaselineY - baselineY) < 1e-6;
 
-            if (!compatible)
+            if (!compatible || (extraSpaceWidth > 0 && piece.IsSpace))
             {
                 FlushRun();
                 runX = x;
@@ -400,7 +530,7 @@ internal sealed class PptxLayoutEngine
             runText.Append(piece.Text);
             runGlyphs.AddRange(piece.Glyphs);
             runWidth += piece.Width;
-            x += piece.Width;
+            x += piece.Width + (piece.IsSpace ? extraSpaceWidth : 0);
         }
         FlushRun();
     }

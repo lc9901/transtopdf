@@ -676,6 +676,7 @@ internal static class VisualSamples
     public static MemoryStream BuildPptx(string sampleId) => sampleId switch
     {
         "P1" => BuildP1PptxSlide(),
+        "P2" => BuildP2ThemedPptxSlide(),
         _ => throw new ArgumentOutOfRangeException(nameof(sampleId), sampleId, "未知 PPTX 样本编号。"),
     };
 
@@ -773,5 +774,120 @@ internal static class VisualSamples
 
         string bg = $"<p:bg><p:bgPr>{Solid("F7F3E8")}</p:bgPr></p:bg>";
         return RawPptx.Build(shapes.ToString(), 720, 540, png, bg);
+    }
+
+    /// <summary>
+    /// P2：阶段 2.2 主题与继承样本——自定义 theme clrScheme/fontScheme/fmtScheme、
+    /// 母版背景与 txStyles、版式占位符几何与 bodyPr 继承、项目符号与二级缩进、
+    /// p:style fillRef 主题着色、normAutofit 字号缩放与超链接注释。
+    /// </summary>
+    private static MemoryStream BuildP2ThemedPptxSlide()
+    {
+        static string Emu(double pt) => ((long)Math.Round(pt * 12700)).ToString();
+        static string Xfrm(double x, double y, double w, double h)
+            => $"<a:xfrm><a:off x=\"{Emu(x)}\" y=\"{Emu(y)}\"/><a:ext cx=\"{Emu(w)}\" cy=\"{Emu(h)}\"/></a:xfrm>";
+        static string Solid(string hex) => $"<a:solidFill><a:srgbClr val=\"{hex}\"/></a:solidFill>";
+        static string Scheme(string val, string extra = "")
+            => $"<a:solidFill><a:schemeClr val=\"{val}\">{extra}</a:schemeClr></a:solidFill>";
+        static string Run(string text, string attrs = "", string children = "")
+            => $"<a:r><a:rPr{attrs}>{children}</a:rPr><a:t>{text}</a:t></a:r>";
+        static string Para(string runs, string pPrChildren = "", string algn = "", string pPrAttrs = "")
+            => $"<a:p>{(pPrChildren.Length > 0 || algn.Length > 0 || pPrAttrs.Length > 0 ? $"<a:pPr{pPrAttrs}{(algn.Length > 0 ? $" algn=\"{algn}\"" : "")}>{pPrChildren}</a:pPr>" : "")}{runs}</a:p>";
+
+        string theme =
+            "<a:clrScheme name=\"P2\">" +
+            "<a:dk1><a:srgbClr val=\"1F2937\"/></a:dk1><a:lt1><a:srgbClr val=\"FAF8F2\"/></a:lt1>" +
+            "<a:dk2><a:srgbClr val=\"334155\"/></a:dk2><a:lt2><a:srgbClr val=\"E7E5DF\"/></a:lt2>" +
+            "<a:accent1><a:srgbClr val=\"1F6FB2\"/></a:accent1><a:accent2><a:srgbClr val=\"D97706\"/></a:accent2>" +
+            "<a:accent3><a:srgbClr val=\"6B7280\"/></a:accent3><a:accent4><a:srgbClr val=\"0F766E\"/></a:accent4>" +
+            "<a:accent5><a:srgbClr val=\"7C3AED\"/></a:accent5><a:accent6><a:srgbClr val=\"65A30D\"/></a:accent6>" +
+            "<a:hlink><a:srgbClr val=\"0563C1\"/></a:hlink><a:folHlink><a:srgbClr val=\"954F72\"/></a:folHlink>" +
+            "</a:clrScheme>" +
+            "<a:fontScheme name=\"P2\">" +
+            "<a:majorFont><a:latin typeface=\"Arial\"/><a:ea typeface=\"SimHei\"/><a:font script=\"Hans\" typeface=\"SimHei\"/></a:majorFont>" +
+            "<a:minorFont><a:latin typeface=\"Arial\"/><a:ea typeface=\"SimHei\"/><a:font script=\"Hans\" typeface=\"SimHei\"/></a:minorFont>" +
+            "</a:fontScheme>" +
+            "<a:fmtScheme name=\"P2\">" +
+            "<a:fillStyleLst><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:fillStyleLst>" +
+            "<a:lnStyleLst><a:ln w=\"9525\"><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:ln></a:lnStyleLst>" +
+            "<a:bgFillStyleLst><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:bgFillStyleLst>" +
+            "</a:fmtScheme>";
+
+        string master =
+            "<p:cSld><p:bg><p:bgPr>" + Scheme("bg1") + "</p:bgPr></p:bg>" +
+            "<p:spTree><p:nvGrpSpPr/><p:grpSpPr/></p:spTree></p:cSld>" +
+            "<p:clrMap bg1=\"lt1\" tx1=\"dk1\" bg2=\"lt2\" tx2=\"dk2\" accent1=\"accent1\" accent2=\"accent2\" " +
+            "accent3=\"accent3\" accent4=\"accent4\" accent5=\"accent5\" accent6=\"accent6\" hlink=\"hlink\" folHlink=\"folHlink\"/>" +
+            "<p:sldLayoutIdLst><p:sldLayoutId id=\"2147483649\" r:id=\"rId1\"/></p:sldLayoutIdLst>" +
+            "<p:txStyles>" +
+            "<p:titleStyle><a:lvl1pPr algn=\"l\">" +
+            "<a:defRPr sz=\"3000\" b=\"1\">" + Scheme("accent1") + "<a:latin typeface=\"+mj-lt\"/><a:ea typeface=\"+mj-ea\"/></a:defRPr>" +
+            "</a:lvl1pPr></p:titleStyle>" +
+            "<p:bodyStyle>" +
+            "<a:lvl1pPr marL=\"342900\" indent=\"-342900\" algn=\"l\">" +
+            "<a:lnSpc><a:spcPct val=\"130000\"/></a:lnSpc><a:spcAft><a:spcPts val=\"800\"/></a:spcAft><a:buChar char=\"•\"/>" +
+            "<a:defRPr sz=\"1600\">" + Scheme("dk1") + "<a:latin typeface=\"+mn-lt\"/><a:ea typeface=\"+mn-ea\"/></a:defRPr></a:lvl1pPr>" +
+            "<a:lvl2pPr marL=\"685800\" indent=\"-342900\" algn=\"l\">" +
+            "<a:lnSpc><a:spcPct val=\"120000\"/></a:lnSpc><a:spcAft><a:spcPts val=\"400\"/></a:spcAft><a:buChar char=\"–\"/>" +
+            "<a:defRPr sz=\"1400\">" + Scheme("dk2") + "<a:latin typeface=\"+mn-lt\"/><a:ea typeface=\"+mn-ea\"/></a:defRPr></a:lvl2pPr>" +
+            "</p:bodyStyle>" +
+            "<p:otherStyle><a:lvl1pPr><a:defRPr sz=\"1400\">" + Scheme("dk1") +
+            "<a:latin typeface=\"+mn-lt\"/><a:ea typeface=\"+mn-ea\"/></a:defRPr></a:lvl1pPr></p:otherStyle>" +
+            "</p:txStyles>";
+
+        string layout =
+            "<p:cSld><p:spTree><p:nvGrpSpPr/><p:grpSpPr/>" +
+            "<p:sp><p:nvSpPr><p:cNvPr id=\"2\" name=\"Title Placeholder\"/><p:cNvSpPr/><p:nvPr><p:ph type=\"title\" idx=\"0\"/></p:nvPr></p:nvSpPr>" +
+            "<p:spPr>" + Xfrm(40, 28, 640, 62) + "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr>" +
+            "<p:txBody><a:bodyPr anchor=\"ctr\" lIns=\"0\" rIns=\"0\" tIns=\"0\" bIns=\"0\"/><a:lstStyle/></p:txBody></p:sp>" +
+            "<p:sp><p:nvSpPr><p:cNvPr id=\"3\" name=\"Body Placeholder\"/><p:cNvSpPr/><p:nvPr><p:ph type=\"body\" idx=\"1\"/></p:nvPr></p:nvSpPr>" +
+            "<p:spPr>" + Xfrm(40, 102, 440, 320) + "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr>" +
+            "<p:txBody><a:bodyPr lIns=\"0\" rIns=\"0\" tIns=\"0\" bIns=\"0\"/><a:lstStyle/></p:txBody></p:sp>" +
+            "</p:spTree></p:cSld>";
+
+        var shapes = new StringBuilder();
+        // 标题占位符：无 xfrm/bodyPr/rPr，完全继承版式与母版标题样式
+        shapes.Append("<p:sp><p:nvSpPr><p:cNvPr id=\"2\" name=\"Title 1\"/><p:cNvSpPr/><p:nvPr><p:ph type=\"title\"/></p:nvPr></p:nvSpPr>" +
+                      "<p:txBody><a:p>" + Run("主题与版式继承 · P2") + "</a:p></p:txBody></p:sp>");
+
+        // 正文占位符：项目符号/二级缩进/颜色/字体均来自母版 bodyStyle
+        string bodyParagraphs =
+            Para(Run("主题色与主题字体来自 theme1.xml，") + Run("accent2 强调", " b=\"1\"", Scheme("accent2")),
+                "<a:lnSpc><a:spcPct val=\"130000\"/></a:lnSpc>") +
+            Para(Run("母版 txStyles 提供标题与正文默认字号、颜色及缩进。")) +
+            Para(Run("二级项目符号用于补充说明演示文稿的继承链：", " sz=\"1400\""), "", "", " lvl=\"1\"") +
+            Para(Run("Slide → Layout → Master → Theme 逐级覆盖。", " sz=\"1400\""), "", "", " lvl=\"1\"") +
+            Para(Run("标准链接：https://example.com", " u=\"sng\"", Scheme("hlink") + "<a:hlinkClick r:id=\"rId10\"/>"));
+        shapes.Append("<p:sp><p:nvSpPr><p:cNvPr id=\"3\" name=\"Content Placeholder 2\"/><p:cNvSpPr/><p:nvPr><p:ph type=\"body\" idx=\"1\"/></p:nvPr></p:nvSpPr>" +
+                      $"<p:txBody>{bodyParagraphs}</p:txBody></p:sp>");
+
+        // 右侧主题着色卡片：p:style fillRef + normAutofit 缩放
+        shapes.Append("<p:sp><p:nvSpPr><p:cNvPr id=\"4\" name=\"Theme Card\"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>" +
+                      $"<p:spPr>{Xfrm(500, 102, 180, 180)}<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr>" +
+                      "<p:style><a:lnRef idx=\"0\"/><a:fillRef idx=\"1\">" +
+                      "<a:schemeClr val=\"accent2\"><a:tint val=\"65000\"/></a:schemeClr></a:fillRef>" +
+                      "<a:effectRef idx=\"0\"/><a:fontRef idx=\"minor\"/></p:style>" +
+                      "<p:txBody><a:bodyPr anchor=\"ctr\" lIns=\"91440\" rIns=\"91440\"><a:normAutofit fontScale=\"85000\"/></a:bodyPr>" +
+                      "<a:lstStyle/>" +
+                      Para(Run("主题着色卡片", " sz=\"1800\" b=\"1\"", Scheme("dk1")), algn: "ctr") +
+                      Para(Run("fillRef + tint 65%", " sz=\"1400\"", Scheme("dk2")), algn: "ctr") +
+                      Para(Run("normAutofit 85%", " sz=\"1400\"", Scheme("dk2")), algn: "ctr") +
+                      "</p:txBody></p:sp>");
+
+        // 底部分隔线与页脚（继承 otherStyle 14pt）
+        shapes.Append("<p:cxnSp><p:nvCxnSpPr><p:cNvPr id=\"5\" name=\"Footer Line\"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr>" +
+                      $"<p:spPr>{Xfrm(40, 300, 640, 0)}<a:prstGeom prst=\"line\"><a:avLst/></a:prstGeom>" +
+                      "<a:ln w=\"12700\">" + Scheme("accent1") + "</a:ln></p:spPr></p:cxnSp>");
+        shapes.Append("<p:sp><p:nvSpPr><p:cNvPr id=\"6\" name=\"Footer\"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>" +
+                      $"<p:spPr>{Xfrm(40, 312, 640, 30)}<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr>" +
+                      "<p:txBody><a:bodyPr lIns=\"0\" rIns=\"0\" tIns=\"0\" bIns=\"0\"/><a:lstStyle/>" +
+                      Para(Run("P2 · 阶段 2.2 主题 / 母版 / 版式继承 / 项目符号 / 自动调整 / 超链接", "", Scheme("dk2")), algn: "r") +
+                      "</p:txBody></p:sp>");
+
+        string extraRels =
+            "<Relationship Id=\"rId10\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink\" " +
+            "Target=\"https://example.com\" TargetMode=\"External\"/>";
+        return RawPptx.Build(shapes.ToString(), 720, 540,
+            options: new RawPackageOptions(ThemeXml: theme, MasterXml: master, LayoutXml: layout, ExtraSlideRels: extraRels));
     }
 }

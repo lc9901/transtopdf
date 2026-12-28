@@ -6,17 +6,15 @@
 |---|---|---|
 | 阶段 0：规则与工程底座 | **已完成** | `.ai/` 规则、同步脚本、README、`doc/` 三份文档、`src/` 六项目骨架齐备；`SourceLink 8.0.0` 下 6 项目 `dotnet build -c Release` 全部成功（2 条无 Git 仓库警告属预期） |
 | 阶段 1：DOCX → PDF 可用 | **已完成（功能封版）** | 1.1–1.11 已落地（文本样式/表格与行拆分/页眉页脚/编号/插图/超链接书签/文本框与浮动/脚注尾注/分栏/文字环绕层序/文档网格/CFF 子集/表格行拆分）；S1–S11 合成样本基线、111/111 测试通过；真实 Word 样本基线与剩余增强项转入「未来扩展（DOCX）」（D15，2026-12-28 用户决定） |
-| 阶段 2：PPTX → PDF | **进行中** | 2.1 已完成：新增 `src/Transtopdf.Pptx` 与 `PptxConverter` 门面；解析 `p:sldSz`/幻灯片顺序/隐藏页、纯色与图片背景、`p:sp` 矩形与文本框（段落/字体/颜色/粗斜下划线/对齐/缩进/内边距/垂直锚点/换行）、`p:pic` JPEG/PNG（含 `a:srcRect` 裁剪）、`p:cxnSp` 直线；不支持对象按 `ImageFallbackPolicy` 降级；14 项 `PptxConverterTests` + P1 视觉基线；下一步 2.2 主题与继承 |
+| 阶段 2：PPTX → PDF | **进行中** | 2.1/2.2 已完成：新增 `src/Transtopdf.Pptx` 与 `PptxConverter` 门面；`sldSz`/顺序/隐藏页、背景与 `p:sp`/`p:pic`/`p:cxnSp` 基础渲染；2.2 落地 `SlideStyleResolver`：主题 `clrScheme`/`fontScheme`/`fmtScheme`、`clrMap`/`clrMapOvr`、颜色变换、slide→layout→master 背景与占位符几何/文本样式继承、项目符号与自动编号、`normAutofit`、百分比段距、`p:style` 主题引用、超链接注释；13 项 `PptxStyleTests` + P2 视觉基线；下一步 2.3a 表格与组合 |
 | 阶段 3：XLSX → PDF | 未开始（设计就绪，与阶段 2 并行） | `doc/05-XLSX转换设计.md` 与 `.ai/modules/xlsx.md` 已就绪；下一步 3.1（解析与基础表格分页） |
 
 ## 下一步
 
-1. 阶段 2.2（PPTX 主题与继承）：`PptxParser` 增加 `theme1.xml` 解析（`a:clrScheme` 含 `sysClr@lastClr`、`a:fontScheme` 的 `majorFont`/`minorFont` 与 `latin`/`ea`、`a:fmtScheme` 的 `bgFillStyleLst`），`PptxParser` 读取 `slideLayout`/`slideMaster`（占位符按 `p:ph@type/@idx` 匹配继承 `a:xfrm`/`bodyPr`/`lstStyle`/填充描边）与母版 `p:txStyles`（`titleStyle`/`bodyStyle`/`otherStyle` 的 `lvlNpPr`），`SlideStyleResolver` 实现 `schemeClr`（含 `tx1/bg1/tx2/bg2` 按 `p:clrMap` 映射与 `tint`/`shade`/`lumMod`/`lumOff`/`satMod`/`alpha` 变换）与 `+mj-lt/+mn-ea` 主题字体替换，去掉 2.1 的「默认 Office 主题近似」告警；补齐项目符号/自动编号（`a:buChar`/`a:buAutoNum`/`a:buNone`）、多级缩进与 `p:style`（`lnRef`/`fillRef`/`fontRef`）、`normAutofit@fontScale`/`spAutoFit` 基础策略。
-2. 阶段 2.3（PPTX 表格与几何）：先扩展 Core 绘制指令（`DrawPathCommand` 路径、旋转矩阵/`q cm` 包裹、可选 `Opacity` 与渐变 `/Shading`，属公开/IR 类型变更需请示），再实现 `a:tbl` 单元格排版（列宽、行高自动增高、边框底纹、`gridSpan`/`rowSpan`）、`p:grpSp` 子坐标变换（`chOff`/`chExt`）、`rot`/`flipH`/`flipV`、`a:custGeom`、预设几何全集、线条虚线与箭头；新增 P2 视觉样本。
-3. 阶段 2.4（PPTX 图表、超链接与降级）：`a:hlinkClick` 复用 `PdfLinkAnnotation`；`c:chart` 柱/折线/饼图基础绘制（视样本）；SmartArt/OLE/媒体走占位与告警；P1–Pn 基线。
-4. 阶段 3.1（XLSX 骨架与基础分页，与阶段 2 并行）：新增 `src/Transtopdf.Xlsx/Transtopdf.Xlsx.csproj` 与 `XlsxConverter` 门面；`XlsxParser` 解析 `xl/workbook.xml`（表顺序/隐藏）、`styles.xml`（`cellXfs`/字体/填充/边框/对齐）、`sharedStrings.xml`、`xl/worksheets/sheetN.xml`（行/单元格/`cols`/`mergeCells`/`pageSetup`/`pageMargins`/`sheetFormatPr`/`definedNames` 打印区域）；`XlsxLayoutEngine` 按列宽行高生成网格并按纸张与边距自动分页，输出字体/填充/九向边框/对齐文本；新增 `RawXlsx` 构造器、`XlsxConverterTests` 与 X1 视觉样本。
-5. 阶段 3.2（XLSX 数字格式与打印设置）：`NumberFormatter` 覆盖内置 `numFmtId` 与自定义 `numFmt` 代码（General/整数/小数/千分位/百分比/科学计数/日期时间/文本 `@`）；`XlsxLayoutEngine` 增加 `fitToWidth`/`fitToHeight` 缩放、`printTitles` 重复标题行/列、`pageSetup@scale`/`pageOrder`/`rowBreaks`/`colBreaks`、`headerFooter` 的 `&P`/`&N` 等代码、`printOptions` 的网格线与行列标题、文本溢出与自动换行、缩进与旋转。
-6. 阶段 3.3（XLSX 增强）：单元格图片锚点（`twoCellAnchor`/`oneCellAnchor`/`absoluteAnchor`）、条件格式基础规则、富文本取纯文本、图表/SmartArt 占位告警；X1–Xn 视觉基线。
+1. 阶段 2.3a（PPTX 常见对象，无需 Core IR 扩展）：`a:tbl` 单元格排版（列宽、行高自动增高、边框底纹、`gridSpan`/`rowSpan`）、`p:grpSp` 子坐标变换（`chOff`/`chExt`）；新增 P3 视觉样本与断言。完成后即转入 XLSX（非常见项见「未来扩展（PPTX）」）。
+2. 阶段 3.1（XLSX 骨架与基础分页，与阶段 2 并行）：新增 `src/Transtopdf.Xlsx/Transtopdf.Xlsx.csproj` 与 `XlsxConverter` 门面；`XlsxParser` 解析 `xl/workbook.xml`（表顺序/隐藏）、`styles.xml`（`cellXfs`/字体/填充/边框/对齐）、`sharedStrings.xml`、`xl/worksheets/sheetN.xml`（行/单元格/`cols`/`mergeCells`/`pageSetup`/`pageMargins`/`sheetFormatPr`/`definedNames` 打印区域）；`XlsxLayoutEngine` 按列宽行高生成网格并按纸张与边距自动分页，输出字体/填充/九向边框/对齐文本；新增 `RawXlsx` 构造器、`XlsxConverterTests` 与 X1 视觉样本。
+3. 阶段 3.2（XLSX 数字格式与打印设置）：`NumberFormatter` 覆盖内置 `numFmtId` 与自定义 `numFmt` 代码（General/整数/小数/千分位/百分比/科学计数/日期时间/文本 `@`）；`XlsxLayoutEngine` 增加 `fitToWidth`/`fitToHeight` 缩放、`printTitles` 重复标题行/列、`pageSetup@scale`/`pageOrder`/`rowBreaks`/`colBreaks`、`headerFooter` 的 `&P`/`&N` 等代码、`printOptions` 的网格线与行列标题、文本溢出与自动换行、缩进与旋转。
+4. 阶段 3.3（XLSX 增强）：单元格图片锚点（`twoCellAnchor`/`oneCellAnchor`/`absoluteAnchor`）、条件格式基础规则、富文本取纯文本、图表/SmartArt 占位告警；X1–Xn 视觉基线。
 
 （原 DOCX 遗留项已整理到下方「未来扩展（DOCX）」，不再占用当前排期。）
 
@@ -38,6 +36,24 @@
 | E10 | 基础形状与批注 | 非文本框的 DrawingML 基础形状/旋转/组合未实现（VML 文本框除外）；批注不渲染；修订默认接受（`AcceptRevisions=true`） |
 | E11 | OMML 公式 | `m:oMath`/`m:oMathPara` 当前按占位对象输出，后续按 OMML → 文本/几何排版实现 |
 | E12 | 目录重算 | 当前渲染域缓存文本，不重算页码；显式重算需求再评估 |
+
+## 未来扩展（PPTX，2026-12-28 按 D16 转入）
+
+按用户「最常见 PPTX 内容满足要求、非常见项先记为未来扩展」的标准，以下低频/高成本项暂不排期，不阻塞转入 XLSX（已有占位或近似时保留去重告警，不回退已实现能力）：
+
+| 编号 | 方向 | 当前状态与后续做法 |
+|---|---|---|
+| P1 | 精确非矩形几何与自定义路径 | `roundRect`/`ellipse`/箭头等按外接矩形、`a:custGeom` 忽略；需 Core 新增 `DrawPathCommand` 与写入器路径操作符，属 IR 变更审批项 |
+| P2 | 形状旋转与翻转全支持 | `a:xfrm@rot` 当前忽略并告警（仅连接符 `flipH`/`flipV` 生效）；需 Core 内容流 `q cm` 矩阵变换 |
+| P3 | 透明度与渐变精确渲染 | `a:alpha`/`alphaModFix` 当前忽略，渐变按首色标纯色；需 Core `Opacity`/ExtGState 与 `/Shading` 扩展 |
+| P4 | 线条精确外观 | 虚线（`prstDash`）、端点箭头（`headEnd`/`tailEnd`）、圆头/连接样式暂按实线无箭头；依赖 P1 路径指令 |
+| P5 | 图表真实绘制 | `c:chart` 柱/折线/饼图按 `ImageFallbackPolicy` 占位/跳过/抛错；需独立图表数据解析与绘图 |
+| P6 | SmartArt / OLE / 媒体 | `dgm:`、`p:oleObj`、`a:videoFile`/`a:audioFile` 维持占位与告警 |
+| P7 | 形状图片与图案填充 | `a:blipFill`/`a:pattFill` 填充忽略并告警；仅 `p:pic` 与背景图片透传 |
+| P8 | 特殊文本效果 | 竖排文本（`bodyPr@vert`）、艺术字变形、3D/阴影/发光、复杂项目符号字体与多级自动编号增强按横排近似并告警 |
+| P9 | 备注页与批注导出 | `notesSlides` 与批注不导出（静态幻灯片版式） |
+| P10 | 动画与切换 | `p:timing`/`p:transition` 忽略（PDF 静态输出） |
+| P11 | 真实 PPTX 样本基线 | P1–P3 为 `RawPptx` 确定性合成样本（P1/P2 已入库）；取得真实 PowerPoint 文件后替换并重生成基线（D14 流程不变，需逐张人工核对） |
 
 ## 变更记录
 
@@ -65,6 +81,7 @@
 - 2026-12-28：阶段 1.11 落地表格行跨页拆分：①`TableLayout.LayoutTable` 在行高超过当前栏/页剩余空间时，若 `!row.CantSplit && !row.HeightExact` 走 `LayoutSplittableRow`：`BuildCellFlows` 把各单元格内容切成 `SplitSlice`（段落逐行 + 嵌套表格整体，行高/段前段后按单元格上下文计算，单元格不吸附文档网格），按剩余高度逐格贪心装入完整行，片段高度取各格最大者；`DrawRowFragment` 逐片段绘制（底纹、边框、内容），`DrawCellLine` 复用 `DrawLine` 并保持 `LayoutParagraph(allowPageBreak=false)` 的缩进/对齐/首行缩进/编号对齐；片段不跨空：单行高度的行不拆出空续段，行最小高度 `w:trHeight` 在末段补齐。②片间断栏/断页调用 `AdvanceTableArea` 重复表头；分页/分栏处不绘制片段下边框与续段上边框，左右边框与底纹连续；`MeasureRemainingRowAddedNoteHeight` 只预留剩余片段中的脚注引用。③`MeasureRowHeight` 拆出 `MeasureRowContentHeight` 供拆分判定，原有 `cantSplit`、嵌套表格与单行路径保持不变。④新增 `TableRowSplitTests`（8 项：超高行跨页拆分与坐标差/全文抽取、cantSplit 整行移页、trHeight exact 不拆、片断边框与底纹、续页重复表头、双列独立游标、双栏节续排到下一栏、嵌套表格整体不拆）。⑤**视觉基线更新（D14）**：`S2-p1.png`、`S2-p2.png` 重生成并删除 `S2-p3.png`——S2 第 22 行在页底拆为两段（首行在第 1 页、次行续第 2 页并重复表头），总页数 3→2；逐张人工核对两页，分页处无横边框、竖线与底纹连续；S2 实测 2 页 / PDF 18,689 B / 字体流压缩 10,811 B、解压 221,692 B。其余 S1、S3–S11 基线未变。`dotnet build -c Release` 6 项目成功，`dotnet test -c Release` 111/111 通过；`link-ai-rules.mjs --check` 退出码 0。
 - 2026-12-28：DOCX 功能封版并转入阶段 2/3（用户决定，D15）：将原「下一步」DOCX 遗留项整理为「未来扩展（DOCX）」E1–E12（真实样本基线、图片格式、CJK 附属包、脚注/尾注、分栏、环绕、网格、CFF、表格、基础形状与批注、OMML、目录重算）；新增 `doc/04-PPTX转换设计.md`、`doc/05-XLSX转换设计.md`、`.ai/modules/pptx.md`、`.ai/modules/xlsx.md`；更新 `.ai/rules.md`（阶段推进/项目分层/子规则索引）、`doc/01`（新增 D15、覆盖评估、阶段划分）、`doc/02`（二期说明指向未来扩展）、`doc/README.md`、`README.md`。本次仅文档与规则变更，未新增代码；代码基线仍为提交 `b686aaa`（111/111 通过）。
 - 2026-12-28：阶段 2.1 落地 PPTX 骨架与基础渲染：①新增项目 `src/Transtopdf.Pptx`（引用 Core/OpenXml，`InternalsVisibleTo` 主包与测试），`Transtopdf.Core.csproj` 增加 `InternalsVisibleTo Transtopdf.Pptx`，主包引用并新增与 `DocxConverter` 同构的 `PptxConverter` 门面（4 个重载，复用 `ConversionOptions`/`FontResolver`/`PdfWriter`）。②`PptxParser`：ZIP 安全校验（条目数/单条目/总大小/路径穿越，`DtdProcessing=Prohibit`）后经 OpenXml 关系读 part；解析 `p:sldSz`（缺省 720×540pt）、`p:sldIdLst` 顺序、隐藏页（`p:sld@show="0"` 跳过并告警）、`p:bg`（纯色/图片/渐变首色标近似/`bgRef` 按引用色近似）、`p:sp`（`a:xfrm`、`a:prstGeom` rect/roundRect/ellipse/line/其他、`a:custGeom`、填充/线条、`p:txBody` 段落与 run）、`p:pic`（`a:blip@r:embed`、`a:srcRect` 裁剪换算 `ImageCrop`、JPEG/PNG 透传，其余与 `p:graphicFrame` 图表/SmartArt/OLE 按 `ImageFallbackPolicy` 占位/跳过/抛错）、`p:cxnSp`（含 `flipH`/`flipV` 方向）、组合 `p:grpSp` 跳过并告警。③`PptxLayoutEngine`：每张幻灯片一页，输出 `DrawRectangleCommand`/`DrawImageCommand`/`DrawLineCommand`/`DrawTextCommand`；文本按 `bodyPr` 内边距与 `anchor`（t/ctr/b）在框内排版，支持 `a:pPr` 对齐（l/ctr/r/just 暂按左）、`marL`/`indent`、`lnSpc`（spcPct/spcPts）、`spcBef`/`spcAft`（仅 spcPts）、`a:br`、中英文按字符分段的字体选择（`a:ea` 用于 CJK 段、`a:latin` 用于其余段）、`wrap="none"` 不换行、贪心断行（行首丢空白、行尾空白不计宽、超长单词按字符拆）、上标/下标 `baseline` 平移、下划线/删除线；主题色按内置 Office 默认主题近似、主题字体引用、透明度、旋转、`normAutofit`/`spAutoFit`、竖排、非矩形几何按外框矩形近似均记告警一次（2.2/2.3 实现）。④新增 `RawPptx` 最小包构造器、`PptxConverterTests`（14 项：双页端到端抽取与页面尺寸、隐藏页与 `sldSz`、居中/右对齐、底对齐基线、窄框折行与 `wrap="none"`、矩形填充描边坐标、`schemeClr` 近似、ellipse 外框近似、图片裁剪与渲染像素、纯色/图片背景像素、翻转连接符、图表占位策略三态、非法包、无幻灯片包）与 P1 视觉样本（`VisualSamples.BuildPptx("P1")` + `VisualRegressionTests.Pptx_P1_MatchesVisualBaseline`，基线 `tests/baselines/P1-p1.png` 已人工核对：标题栏、面板、多段换行/混排/下划线/居中、渐变图、底对齐三行文字均正确）。⑤P1 实测：1 页 / PDF 58,294 B / 字体流压缩 50,394 B、解压 514,784 B / 渲染 1500×1125（720×540pt @150DPI）。`dotnet build -c Release` 7 项目成功，`dotnet test -c Release` 126/126 通过（111 + 14 + 1），S1–S11 基线未变；`link-ai-rules.mjs --check` 退出码 0。
+- 2026-12-28：阶段 2.2 落地 PPTX 主题/母版/版式继承（按 D16「最常见内容」标准）：①新增 `SlideStyleResolver`：`a:theme` 解析 `clrScheme`（含 `sysClr@lastClr`）、`fontScheme`（`majorFont`/`minorFont` 的 `latin`/`ea`/`cs` 与 `script="Hans"` 等脚本字体）、`fmtScheme`（`bgFillStyleLst`/`fillStyleLst`/`lnStyleLst`）；`p:clrMap`/`p:clrMapOvr` 映射 `tx1/bg1/tx2/bg2` 并应用 `tint`/`shade`/`lumMod`/`lumOff`/`satMod`/`satOff` 变换；`+mj-lt`/`+mn-ea` 等主题字体替换为真实字体，去掉 2.1 默认主题近似告警（缺 theme 时仍兜底）。②`slide`→`layout`→`master` 继承背景（`bgPr` 与 `bgRef@idx` 主题填充样式）、占位符按 `p:ph@type/@idx` 继承 `a:xfrm`/`bodyPr`/`lstStyle`/`p:style`、母版 `p:txStyles`（`titleStyle`/`bodyStyle`/`otherStyle`）按 `lvl1..9pPr` 提供默认字体/字号/颜色/缩进与项目符号。③`PptxParser` 接入 `StyleContext`：形状级与字符级 `a:hlinkClick` 经 `LinkUriPolicy` 白名单写入 `PdfLinkAnnotation`；`a:buChar`/`a:buAutoNum`（arabic/alpha/roman 基础类型）/`a:buNone` 生成项目符号与悬挂缩进；`a:spcBef`/`a:spcAft` 的 `spcPct` 按字号折算；`normAutofit@fontScale` 及未给 `fontScale` 时按溢出比例估算字号缩放；`p:style` 的 `fillRef`/`lnRef`/`fontRef` 与 `just` 两端对齐。④`RawPptx` 增 `RawPackageOptions`（theme/master/layout、`clrMapOvr`、外部关系），新增 `PptxStyleTests` 13 项与 P2 主题视觉样本基线 `tests/baselines/P2-p1.png`（已人工核对：主题标题、一级/二级项目符号与缩进、主题着色卡片、normAutofit、超链接、页脚均正确）。⑤P2 实测：1 页 / PDF 53,789 B / 字体流压缩 46,947 B、解压 511,056 B / 渲染 1500×1125。`dotnet build -c Release` 成功，`dotnet test -c Release` 140/140 通过（111 + 14 + 13 + 2），S1–S11 与 P1 基线未变。
 
 ## 待确认
 
@@ -76,7 +93,8 @@
 - 文档网格当前仅做逐行向上取整：字符网格（`snapToChars`/`charSpace`）未实现仅告警；未做网格原点整体对齐（首行从段前间距后的自然位置起算）。若真实中文 Word 文档出现「首行偏离网格线」或字符网格需求，再按样本评估是否按 `topMargin + k × linePitch` 吸附基线。
 - CFF 子集化边界：仅 CFF 1.x，CFF2 可变字体明确抛错；CFF-in-TTC 未支持/未测试；测试夹具为 OFL 字体裁剪版（`src/Transtopdf.Tests/Fonts/`），不随主包分发；若需支持 CFF2 或字体集合内 CFF，需另行评估（HarfBuzz 有 CFF2 支持，但 PDF 需换 `CIDFontType0C` 以外的处理路径或先实例化）。
 - PPTX / XLSX 公开 API 与项目结构已确认并落地（2026-12-28 用户同意两项并行，先做 2.1）：`PptxConverter`、`Transtopdf.Pptx` 已创建；`XlsxConverter`、`Transtopdf.Xlsx` 待 3.1 创建。
-- PPTX 2.1 临时近似（后续里程碑替换，均已在代码中告警）：主题色按内置 Office 默认主题、主题字体引用（`+mj-lt` 等）回落默认字体、渐变按首色标纯色、非矩形预设几何按外接矩形、颜色透明度忽略、形状旋转忽略、组合 `p:grpSp` 与表格 `a:tbl` 跳过、`normAutofit`/`spAutoFit` 与竖排忽略、`just` 按左对齐、百分比段前段后按 0、负值图片裁剪忽略；隐藏幻灯片默认跳过；图表/SmartArt/OLE 走 `ImageFallbackPolicy` 占位。均计划在 2.2（主题继承）/ 2.3（表格几何，需先扩展 Core 绘制指令：路径/旋转/透明度，属审批项）实现。
+- PPTX 剩余近似（按 D16 列入「未来扩展（PPTX）」，均有去重告警）：渐变按首色标纯色、非矩形预设几何按外接矩形、颜色透明度与形状旋转忽略、组合 `p:grpSp` 与表格 `a:tbl` 暂跳过（2.3a 处理）、`spAutoFit` 与竖排忽略、`just` 按左对齐、负值图片裁剪忽略；隐藏幻灯片默认跳过；图表/SmartArt/OLE 走 `ImageFallbackPolicy` 占位。2.2 已消除主题色/主题字体/占位符继承/项目符号/`normAutofit`/百分比段距/超链接等近似。
+- TTC 字体非 0 face 的 TTF 子集校验边界：P2 样本试用 `simsun.ttc` 的 SimSun 与本机 Calibri 时命中 `PdfWriter.WriteFontObjects` 的「子集化后字形 GID 发生重编号」断言（RETAIN_GIDS 后子集 cmap 与原 face 不一致）；当前 P2 样本改用 Arial/SimHei 通过，真实 PowerPoint 文档若依赖 TTC 非 0 face 需专项修复（与 DOCX 共享同一写入器）。
 - XLSX 边界待定：公式只取缓存值 `v`，无缓存值按空单元格并告警（不实现公式求值引擎）；单元格总量与文本长度上限是否设为 `ConversionOptions` 新选项待 3.1 评估；图表占位；日期按 1900/1904 日期系统换算；打印网格线与标题默认遵循工作表 `printOptions`。
 
 ## 协作约定

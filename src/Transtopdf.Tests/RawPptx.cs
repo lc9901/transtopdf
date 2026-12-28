@@ -3,6 +3,14 @@ using System.Text;
 
 namespace Transtopdf.Tests;
 
+/// <summary>可选的主题/母版/版式与外部关系（均写入最小合法 OOXML 部件）。</summary>
+internal sealed record RawPackageOptions(
+    string? ThemeXml = null,
+    string? MasterXml = null,
+    string? LayoutXml = null,
+    string? SlideColorMapOvrXml = null,
+    string? ExtraSlideRels = null);
+
 /// <summary>
 /// 构造最小可用 PPTX 包（[Content_Types].xml + _rels/.rels + ppt/presentation.xml + slides），
 /// 用于直接写入原始 PresentationML/DrawingML XML（形状、文本框、图片、背景）并测试
@@ -22,12 +30,17 @@ internal static class RawPptx
 
     /// <summary>构造单页 PPTX（默认 720×540 pt，即 10×7.5 英寸）。pngBytes 非空时加入 ppt/media/image1.png，幻灯片 rId1 指向它。</summary>
     public static MemoryStream Build(string shapesXml, double widthPt = 720, double heightPt = 540,
-        byte[]? pngBytes = null, string? backgroundXml = null)
-        => Build(new[] { new RawSlide(shapesXml, BackgroundXml: backgroundXml) }, widthPt, heightPt, pngBytes);
+        byte[]? pngBytes = null, string? backgroundXml = null, RawPackageOptions? options = null)
+        => Build(new[] { new RawSlide(shapesXml, BackgroundXml: backgroundXml) }, widthPt, heightPt, pngBytes, options);
 
     public static MemoryStream Build(IReadOnlyList<RawSlide> slides, double widthPt = 720, double heightPt = 540,
-        byte[]? pngBytes = null)
+        byte[]? pngBytes = null, RawPackageOptions? options = null)
     {
+        bool hasStyleParts = options?.ThemeXml is not null || options?.MasterXml is not null || options?.LayoutXml is not null;
+        string themeXml = options?.ThemeXml is not null ? WrapTheme(options.ThemeXml) : string.Empty;
+        string masterXml = options?.MasterXml is not null ? WrapMaster(options.MasterXml) : DefaultMasterXml();
+        string layoutXml = options?.LayoutXml is not null ? WrapLayout(options.LayoutXml) : DefaultLayoutXml();
+
         long cx = (long)Math.Round(widthPt * 12700);
         long cy = (long)Math.Round(heightPt * 12700);
 
@@ -40,6 +53,16 @@ internal static class RawPptx
             contentTypes.Append("<Default Extension=\"png\" ContentType=\"image/png\"/>");
         contentTypes.Append("<Override PartName=\"/ppt/presentation.xml\" " +
             "ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml\"/>");
+        if (hasStyleParts)
+        {
+            contentTypes.Append("<Override PartName=\"/ppt/slideMasters/slideMaster1.xml\" " +
+                "ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml\"/>");
+            contentTypes.Append("<Override PartName=\"/ppt/slideLayouts/slideLayout1.xml\" " +
+                "ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml\"/>");
+            if (options?.ThemeXml is not null)
+                contentTypes.Append("<Override PartName=\"/ppt/theme/theme1.xml\" " +
+                    "ContentType=\"application/vnd.openxmlformats-officedocument.theme+xml\"/>");
+        }
         for (int i = 0; i < slides.Count; i++)
         {
             contentTypes.Append($"<Override PartName=\"/ppt/slides/slide{i + 1}.xml\" " +
@@ -63,6 +86,8 @@ internal static class RawPptx
             presRels.Append($"<Relationship Id=\"rId{i + 1}\" Type=\"{RelNs}/slide\" Target=\"slides/slide{i + 1}.xml\"/>");
             sldIds.Append($"<p:sldId id=\"{256 + i}\" r:id=\"rId{i + 1}\"/>");
         }
+        if (hasStyleParts)
+            presRels.Append($"<Relationship Id=\"rId100\" Type=\"{RelNs}/slideMaster\" Target=\"slideMasters/slideMaster1.xml\"/>");
         presRels.Append("</Relationships>");
 
         string presentationXml =
@@ -89,16 +114,43 @@ internal static class RawPptx
                     $"<p:sld {SlideNamespaces}{showAttr}>" +
                     $"<p:cSld>{slide.BackgroundXml ?? string.Empty}{SpTree(slide.ShapesXml)}</p:cSld>" +
                     "</p:sld>";
+                if (options?.SlideColorMapOvrXml is not null)
+                    slideXml = slideXml.Replace("</p:cSld>", $"</p:cSld>{options.SlideColorMapOvrXml}");
                 WriteEntry(zip, $"ppt/slides/slide{i + 1}.xml", slideXml);
-                if (pngBytes is not null)
+                bool needSlideRels = pngBytes is not null || hasStyleParts || options?.ExtraSlideRels is not null;
+                if (needSlideRels)
                 {
-                    string slideRels =
+                    var slideRels = new StringBuilder(
                         $"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>" +
-                        $"<Relationships xmlns=\"{PkgRelNs}\">" +
-                        $"<Relationship Id=\"rId1\" Type=\"{RelNs}/image\" Target=\"../media/image1.png\"/>" +
-                        "</Relationships>";
-                    WriteEntry(zip, $"ppt/slides/_rels/slide{i + 1}.xml.rels", slideRels);
+                        $"<Relationships xmlns=\"{PkgRelNs}\">");
+                    if (pngBytes is not null)
+                        slideRels.Append($"<Relationship Id=\"rId1\" Type=\"{RelNs}/image\" Target=\"../media/image1.png\"/>");
+                    if (hasStyleParts)
+                        slideRels.Append($"<Relationship Id=\"rId99\" Type=\"{RelNs}/slideLayout\" Target=\"../slideLayouts/slideLayout1.xml\"/>");
+                    slideRels.Append(options?.ExtraSlideRels ?? string.Empty);
+                    slideRels.Append("</Relationships>");
+                    WriteEntry(zip, $"ppt/slides/_rels/slide{i + 1}.xml.rels", slideRels.ToString());
                 }
+            }
+            if (hasStyleParts)
+            {
+                WriteEntry(zip, "ppt/slideMasters/slideMaster1.xml", masterXml);
+                WriteEntry(zip, "ppt/slideMasters/_rels/slideMaster1.xml.rels",
+                    $"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>" +
+                    $"<Relationships xmlns=\"{PkgRelNs}\">" +
+                    $"<Relationship Id=\"rId1\" Type=\"{RelNs}/slideLayout\" Target=\"../slideLayouts/slideLayout1.xml\"/>" +
+                    (options?.ThemeXml is not null
+                        ? $"<Relationship Id=\"rId2\" Type=\"{RelNs}/theme\" Target=\"../theme/theme1.xml\"/>"
+                        : string.Empty) +
+                    "</Relationships>");
+                WriteEntry(zip, "ppt/slideLayouts/slideLayout1.xml", layoutXml);
+                WriteEntry(zip, "ppt/slideLayouts/_rels/slideLayout1.xml.rels",
+                    $"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>" +
+                    $"<Relationships xmlns=\"{PkgRelNs}\">" +
+                    $"<Relationship Id=\"rId1\" Type=\"{RelNs}/slideMaster\" Target=\"../slideMasters/slideMaster1.xml\"/>" +
+                    "</Relationships>");
+                if (options?.ThemeXml is not null)
+                    WriteEntry(zip, "ppt/theme/theme1.xml", themeXml);
             }
             if (pngBytes is not null)
                 WriteBinaryEntry(zip, "ppt/media/image1.png", pngBytes);
@@ -106,6 +158,36 @@ internal static class RawPptx
         stream.Position = 0;
         return stream;
     }
+
+    private static string XmlHeader => "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>";
+
+    private static string WrapTheme(string inner)
+        => $"{XmlHeader}<a:theme xmlns:a=\"{A}\" name=\"Raw\"><a:themeElements>{inner}</a:themeElements></a:theme>";
+
+    private static string WrapMaster(string inner)
+        => $"{XmlHeader}<p:sldMaster {SlideNamespaces}>{inner}</p:sldMaster>";
+
+    private static string WrapLayout(string inner)
+        => $"{XmlHeader}<p:sldLayout {SlideNamespaces} type=\"blank\" preserve=\"1\">{inner}</p:sldLayout>";
+
+    private static string DefaultMasterXml()
+        => "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>" +
+           $"<p:sldMaster {SlideNamespaces}>" +
+           "<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>" +
+           "<p:grpSpPr/></p:spTree></p:cSld>" +
+           "<p:clrMap bg1=\"lt1\" tx1=\"dk1\" bg2=\"lt2\" tx2=\"dk2\" accent1=\"accent1\" accent2=\"accent2\" " +
+           "accent3=\"accent3\" accent4=\"accent4\" accent5=\"accent5\" accent6=\"accent6\" hlink=\"hlink\" folHlink=\"folHlink\"/>" +
+           "<p:sldLayoutIdLst><p:sldLayoutId id=\"2147483649\" r:id=\"rId1\"/></p:sldLayoutIdLst>" +
+           "<p:txStyles><p:titleStyle/><p:bodyStyle/><p:otherStyle/></p:txStyles>" +
+           "</p:sldMaster>";
+
+    private static string DefaultLayoutXml()
+        => "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>" +
+           $"<p:sldLayout {SlideNamespaces} type=\"blank\" preserve=\"1\">" +
+           "<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>" +
+           "<p:grpSpPr/></p:spTree></p:cSld>" +
+           "<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>" +
+           "</p:sldLayout>";
 
     private static string SpTree(string shapesXml)
         => "<p:spTree>" +

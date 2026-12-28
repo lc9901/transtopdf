@@ -38,6 +38,8 @@ internal abstract class ShapeNode
     public double RotationDegrees { get; init; }
     public bool FlipH { get; init; }
     public bool FlipV { get; init; }
+    /// <summary>形状级超链接（p:cNvPr/a:hlinkClick），经协议白名单校验后的 URI。</summary>
+    public string? Hyperlink { get; init; }
 }
 
 internal enum PresetGeometryKind
@@ -102,6 +104,13 @@ internal enum TextAlign
     Justify,
 }
 
+internal enum AutoFitMode
+{
+    None,
+    Norm,
+    Shape,
+}
+
 internal sealed class TextBodyModel
 {
     public double LeftInset { get; init; }
@@ -110,12 +119,21 @@ internal sealed class TextBodyModel
     public double BottomInset { get; init; }
     public TextAnchor Anchor { get; init; } = TextAnchor.Top;
     public bool Wrap { get; init; } = true;
+    public AutoFitMode AutoFit { get; init; }
+    /// <summary>a:normAutofit@fontScale（1/1000 百分比）；为空时由布局引擎按溢出比例估算。</summary>
+    public double? FontScale { get; init; }
+    /// <summary>a:normAutofit@lnSpcReduction（1/1000 百分比）。</summary>
+    public double LineSpacingReduction { get; init; }
     public List<TextParagraph> Paragraphs { get; } = new();
 }
+
+/// <summary>自动编号规则（a:buAutoNum），在解析文本体时按级别计数生成 BulletText。</summary>
+internal sealed record BulletNumbering(string Type, int StartAt, int Level);
 
 internal sealed class TextParagraph
 {
     public TextAlign Align { get; init; } = TextAlign.Left;
+    public int Level { get; init; }
     public double MarginLeft { get; init; }
     public double Indent { get; init; }
     public double SpaceBefore { get; init; }
@@ -126,6 +144,11 @@ internal sealed class TextParagraph
     public double? LineSpacingExact { get; init; }
     /// <summary>段落默认字符样式（空段落行高与未显式指定字号的 run 兜底）。</summary>
     public TextStyle DefaultStyle { get; init; } = new();
+    /// <summary>项目符号或自动编号文本（含尾随空格），空表示无项目符号。</summary>
+    public string? BulletText { get; set; }
+    public string? BulletFont { get; init; }
+    public PdfColor? BulletColor { get; init; }
+    public BulletNumbering? Numbering { get; init; }
     public List<TextInline> Inlines { get; } = new();
 }
 
@@ -148,6 +171,8 @@ internal sealed record TextStyle
     public PdfColor Color { get; init; } = PdfColor.Black;
     /// <summary>基线偏移占字号的比例（a:baseline 千分比 / 100000）：正值为上标，负值为下标。</summary>
     public double BaselineFraction { get; init; }
+    /// <summary>字符级超链接（a:rPr/a:hlinkClick），经协议白名单校验后的 URI。</summary>
+    public string? Hyperlink { get; init; }
 }
 
 /// <summary>解析与布局共用的去重告警收集器：相同消息只记录一次。</summary>
