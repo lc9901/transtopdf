@@ -17,7 +17,7 @@ internal static class PdfiumHelper
         return sb.ToString();
     }
 
-    /// <summary>提取 PDF 中 /FontFile2 流的未压缩长度（/Length1），用于字体裁剪断言。</summary>
+    /// <summary>提取 PDF 中字体流（/FontFile2 或 /FontFile3）的未压缩长度（/Length1），用于字体裁剪断言。</summary>
     public static List<int> ExtractFontStreamLengths(byte[] pdf)
     {
         string text = Encoding.Latin1.GetString(pdf);
@@ -25,7 +25,7 @@ internal static class PdfiumHelper
         return matches.Select(m => int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture)).ToList();
     }
 
-    /// <summary>提取 PDF 中 /FontFile2 流的压缩后长度（/Length），即实际写入 PDF 的字体字节数。</summary>
+    /// <summary>提取 PDF 中字体流（/FontFile2 或 /FontFile3）的压缩后长度（/Length），即实际写入 PDF 的字体字节数。</summary>
     public static List<int> ExtractFontStreamCompressedLengths(byte[] pdf)
     {
         string text = Encoding.Latin1.GetString(pdf);

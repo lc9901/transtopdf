@@ -15,8 +15,10 @@ internal sealed class PdfWriterOptions
 }
 
 /// <summary>
-/// 最小闭环 PDF 写入器：Type0 / CIDFontType2 + Identity-H + CIDToGIDMap /Identity
-/// + /W + /ToUnicode + /FontFile2（hb-subset RETAIN_GIDS 子集）+ 经典 xref。
+/// 最小闭环 PDF 写入器：Type0 + Identity-H + /W + /ToUnicode，字体按轮廓类型分两条路径：
+/// TrueType 用 CIDFontType2 + /CIDToGIDMap /Identity + /FontFile2（hb-subset RETAIN_GIDS 子集）；
+/// CFF/OTF 用 CIDFontType0 + /FontFile3 /Subtype /CIDFontType0C（hb-subset 紧凑子集 + old→new GID 重映射）。
+/// 使用经典 xref。
 /// </summary>
 internal sealed class PdfWriter
 {
@@ -192,9 +194,6 @@ internal sealed class PdfWriter
             return existing;
 
         var parsed = TrueTypeFont.Parse(source.Data, source.FaceIndex);
-        if (parsed.IsCff)
-            throw new ConversionException("当前阶段仅支持 TrueType 字体子集化，CFF/OTF 将在后续里程碑支持。");
-
         var group = new FontGroup
         {
             Source = source,
@@ -309,6 +308,9 @@ internal sealed class PdfWriter
 
     private int WriteFontObjects(FontGroup group)
     {
+        if (group.Font.IsCff)
+            return WriteCffFontObjects(group);
+
         byte[] subset = HarfBuzzNative.SubsetOnce(group.Source.Data, group.Source.FaceIndex, group.UsedGlyphs.Keys);
         var subsetFont = TrueTypeFont.Parse(subset, 0);
         // RETAIN_GIDS 保留 GID 数值但会把 numGlyphs 收缩到最大保留 GID + 1
@@ -354,23 +356,115 @@ internal sealed class PdfWriter
         return AddObject(Encoding.Latin1.GetBytes(type0));
     }
 
+    /// <summary>
+    /// CFF/OTF 字体：HarfBuzz 紧凑子集后抽出 'CFF ' 表，按 /FontFile3 /Subtype /CIDFontType0C
+    /// 嵌入，子字体为 CIDFontType0（无 CIDToGIDMap）。
+    /// 依据 ISO 32000-1 §9.7.4.2 的 CFF 字形选择规则：
+    /// - name-keyed CFF：CID 直接作为 CharStrings INDEX 的 GID，因此内容流改用紧凑子集的新 GID；
+    /// - CID-keyed CFF：阅读器用 charset 把 CID 反查为 GID，PDF 中直接使用子集 charset 记录的 CID
+    ///   （HarfBuzz 子集保留原 CID），内容流 /W /ToUnicode 全部按该 CID 编号。
+    /// 旧 GID→PDF 编码的转换记录在 group.CodeByGlyph，由 AppendText 与宽度/ToUnicode 生成共用。
+    /// </summary>
+    private int WriteCffFontObjects(FontGroup group)
+    {
+        bool hasCff1 = group.Font.TryGetTableRange("CFF ", out _, out _);
+        if (!hasCff1)
+        {
+            throw new ConversionException(group.Font.TryGetTableRange("CFF2", out _, out _)
+                ? "暂不支持 CFF2 可变字体子集化（仅支持 CFF 1.x / 'CFF ' 表）。"
+                : "CFF 字体缺少 'CFF ' 轮廓表。");
+        }
+
+        CompactSubsetResult subset = HarfBuzzNative.SubsetCompactOnce(
+            group.Source.Data, group.Source.FaceIndex, group.UsedGlyphs.Keys);
+        var subsetFont = TrueTypeFont.Parse(subset.Data, 0);
+        if (!subsetFont.IsCff || !subsetFont.TryGetTableRange("CFF ", out int cffOffset, out int cffLength))
+            throw new ConversionException("CFF 字体子集化结果缺少 'CFF ' 表。");
+
+        CffFont cff = CffFont.Parse(subset.Data, cffOffset, cffLength);
+        if (cff.NumGlyphs > subsetFont.NumGlyphs)
+            throw new ConversionException("CFF 子集字形数与 maxp 表不一致。");
+
+        var codeByGlyph = new Dictionary<ushort, ushort>(group.UsedGlyphs.Count);
+        var seenCodes = new HashSet<ushort>();
+        foreach (ushort oldGid in group.UsedGlyphs.Keys)
+        {
+            if (!subset.GlyphMap.TryGetValue(oldGid, out ushort newGid))
+                throw new ConversionException("CFF 子集缺少已用字形的 GID 映射。");
+            if (newGid >= subsetFont.NumGlyphs || newGid >= cff.NumGlyphs)
+                throw new ConversionException("CFF 子集字形 GID 越界。");
+
+            int cid = cff.GetCid(newGid);
+            if (cid < 0 || cid > ushort.MaxValue)
+                throw new ConversionException("CFF 子集 charset 的 CID 无效。");
+            if (cid == 0 && oldGid != 0)
+                throw new ConversionException("CFF 子集把已用字形映射到 CID 0。");
+
+            var code = (ushort)cid;
+            if (!seenCodes.Add(code))
+                throw new ConversionException("CFF 子集出现重复的 CID 映射。");
+            codeByGlyph[oldGid] = code;
+        }
+        group.CodeByGlyph = codeByGlyph;
+
+        byte[] cffBytes = subsetFont.GetTableData("CFF ");
+        int fontFileId = AddObject(MakeStream(
+            "/Subtype /CIDFontType0C /Filter /FlateDecode /Length1 " + cffBytes.Length.ToString(Inv),
+            Deflate(cffBytes, _options.CompressionLevel)));
+
+        var f = group.Font;
+        string descriptor = string.Format(Inv,
+            "<< /Type /FontDescriptor /FontName /{0} /Flags 4 /FontBBox [{1} {2} {3} {4}] " +
+            "/ItalicAngle 0 /Ascent {5} /Descent {6} /CapHeight {7} /StemV 80 /FontFile3 {8} 0 R >>",
+            group.BaseFont,
+            f.XMin, f.YMin, f.XMax, f.YMax,
+            f.Ascent, f.Descent, f.Ascent,
+            fontFileId);
+        int descriptorId = AddObject(Encoding.Latin1.GetBytes(descriptor));
+
+        string widths = BuildWidthsArray(group);
+        string cidFont = string.Format(Inv,
+            "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /{0} " +
+            "/CIDSystemInfo << /Registry ({1}) /Ordering ({2}) /Supplement {3} >> " +
+            "/FontDescriptor {4} 0 R /DW 1000 /W {5} >>",
+            group.BaseFont,
+            EscapePdfString(cff.Registry), EscapePdfString(cff.Ordering), cff.Supplement,
+            descriptorId, widths);
+        int cidFontId = AddObject(Encoding.Latin1.GetBytes(cidFont));
+
+        byte[] toUnicode = BuildToUnicodeCMap(group);
+        int toUnicodeId = AddObject(MakeStream("/Filter /FlateDecode",
+            Deflate(toUnicode, _options.CompressionLevel)));
+
+        string type0 = string.Format(Inv,
+            "<< /Type /Font /Subtype /Type0 /BaseFont /{0} /Encoding /Identity-H " +
+            "/DescendantFonts [{1} 0 R] /ToUnicode {2} 0 R >>",
+            group.BaseFont, cidFontId, toUnicodeId);
+        return AddObject(Encoding.Latin1.GetBytes(type0));
+    }
+
     private static string BuildWidthsArray(FontGroup group)
     {
-        ushort[] gids = group.UsedGlyphs.Keys.OrderBy(x => x).ToArray();
+        // 按 PDF 编码升序：TrueType 与 name-keyed CFF 为 GID，CID-keyed CFF 为 charset CID；
+        // 宽度始终取原字体按旧 GID 的 advance（子集化不改变字形度量）
+        var entries = group.UsedGlyphs.Keys
+            .Select(gid => (Code: group.CodeOf(gid), Width: group.Font.GetWidthInThousandths(gid)))
+            .OrderBy(e => e.Code)
+            .ToArray();
         var sb = new StringBuilder("[");
         int i = 0;
-        while (i < gids.Length)
+        while (i < entries.Length)
         {
-            int width = group.Font.GetWidthInThousandths(gids[i]);
+            ushort code = entries[i].Code;
+            int width = entries[i].Width;
             int j = i + 1;
-            while (j < gids.Length && gids[j] == gids[j - 1] + 1 &&
-                   group.Font.GetWidthInThousandths(gids[j]) == width)
+            while (j < entries.Length && entries[j].Code == code + (j - i) && entries[j].Width == width)
                 j++;
 
             if (j - i == 1)
-                sb.Append(gids[i]).Append(" [").Append(width).Append("] ");
+                sb.Append(code).Append(" [").Append(width).Append("] ");
             else
-                sb.Append(gids[i]).Append(' ').Append(gids[j - 1]).Append(' ').Append(width).Append(' ');
+                sb.Append(code).Append(' ').Append(entries[j - 1].Code).Append(' ').Append(width).Append(' ');
             i = j;
         }
         return sb.Append(']').ToString();
@@ -378,16 +472,18 @@ internal sealed class PdfWriter
 
     private static byte[] BuildToUnicodeCMap(FontGroup group)
     {
-        var entries = new List<(ushort Gid, uint Unicode)>();
-        foreach (ushort gid in group.UsedGlyphs.Keys.OrderBy(x => x))
+        var entries = new List<(ushort Code, uint Unicode)>();
+        foreach (ushort gid in group.UsedGlyphs.Keys)
         {
-            if (gid == 0) continue;
+            ushort code = group.CodeOf(gid);
+            if (code == 0) continue;
             uint unicode = group.UsedGlyphs[gid];
             if (unicode == 0 && group.Font.GlyphToUnicode.TryGetValue(gid, out uint mapped))
                 unicode = mapped;
             if (unicode == 0 || unicode > 0x10FFFF) continue;
-            entries.Add((gid, unicode));
+            entries.Add((code, unicode));
         }
+        entries.Sort((a, b) => a.Code.CompareTo(b.Code));
 
         var sb = new StringBuilder();
         sb.Append("/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n");
@@ -401,9 +497,9 @@ internal sealed class PdfWriter
             sb.Append(count.ToString(Inv)).Append(" beginbfchar\n");
             for (int i = 0; i < count; i++)
             {
-                var (gid, unicode) = entries[offset + i];
+                var (code, unicode) = entries[offset + i];
                 byte[] utf16 = Encoding.BigEndianUnicode.GetBytes(char.ConvertFromUtf32((int)unicode));
-                sb.Append('<').Append(gid.ToString("X4", Inv)).Append("> <")
+                sb.Append('<').Append(code.ToString("X4", Inv)).Append("> <")
                   .Append(Convert.ToHexString(utf16)).Append(">\n");
             }
             sb.Append("endbfchar\n");
@@ -429,7 +525,7 @@ internal sealed class PdfWriter
         {
             var glyph = text.Glyphs[i];
             if (i > 0) content.Append(' ');
-            content.Append('<').Append(glyph.GlyphId.ToString("X4", Inv)).Append('>');
+            content.Append('<').Append(group.CodeOf(glyph.GlyphId).ToString("X4", Inv)).Append('>');
 
             if (i + 1 < text.Glyphs.Count)
             {
@@ -615,6 +711,16 @@ internal sealed class PdfWriter
         public required string BaseFont { get; init; }
         public int ResourceId { get; set; }
         public Dictionary<ushort, uint> UsedGlyphs { get; } = new();
+        /// <summary>CFF 字体的旧 GID→PDF 编码（name-keyed 为新 GID，CID-keyed 为 charset CID）；TrueType 为 null（恒等）。</summary>
+        public Dictionary<ushort, ushort>? CodeByGlyph { get; set; }
+
+        public ushort CodeOf(ushort glyphId)
+        {
+            if (CodeByGlyph is null) return glyphId;
+            if (!CodeByGlyph.TryGetValue(glyphId, out ushort code))
+                throw new ConversionException("CFF 字形缺少 PDF 编码映射。");
+            return code;
+        }
     }
 
     private sealed class ImageGroup

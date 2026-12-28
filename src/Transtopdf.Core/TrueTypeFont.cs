@@ -35,8 +35,9 @@ internal sealed class TrueTypeFont
         _data = data;
         EnsureRange(data, faceOffset, 12);
         uint sfntVersion = U32(data, faceOffset);
-        IsCff = sfntVersion == SfntCff || sfntVersion == 0x00020000u;
-        if (sfntVersion != SfntTrueType && !IsCff)
+        IsCff = sfntVersion == SfntCff;
+        // 0x00020000 为旧式 Apple TrueType sfnt 版本，轮廓仍在 glyf 表，按 TrueType 处理
+        if (sfntVersion != SfntTrueType && !IsCff && sfntVersion != 0x00020000u)
             throw new ConversionException("不支持的字体 sfnt 版本。");
 
         int numTables = U16(data, faceOffset + 4);
@@ -120,6 +121,28 @@ internal sealed class TrueTypeFont
         if (glyphId >= _advances.Length)
             throw new ConversionException("字形索引超出字体 numGlyphs 范围。");
         return _advances[glyphId];
+    }
+
+    /// <summary>查找字体表在文件字节中的范围；表不存在返回 false。</summary>
+    public bool TryGetTableRange(string tag, out int offset, out int length)
+    {
+        if (_tables.TryGetValue(tag, out var table))
+        {
+            offset = table.Offset;
+            length = table.Length;
+            return true;
+        }
+        offset = 0;
+        length = 0;
+        return false;
+    }
+
+    /// <summary>复制指定字体表的原始字节；表不存在时抛出 <see cref="ConversionException"/>。</summary>
+    public byte[] GetTableData(string tag)
+    {
+        if (!_tables.TryGetValue(tag, out var table))
+            throw new ConversionException("字体缺少必需表：" + tag);
+        return _data.AsSpan(table.Offset, table.Length).ToArray();
     }
 
     /// <summary>按 PDF 1000 单位字体空间计算 /W 宽度值。</summary>

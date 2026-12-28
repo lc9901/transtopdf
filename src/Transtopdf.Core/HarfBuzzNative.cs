@@ -18,6 +18,9 @@ internal static class HarfBuzzNative
     // hb-subset.h: HB_SUBSET_FLAGS_RETAIN_GIDS = 0x00000002u
     private const uint HbSubsetFlagsRetainGids = 0x00000002u;
 
+    // hb-map.h: HB_MAP_VALUE_INVALID = 0xFFFFFFFFu
+    private const uint HbMapValueInvalid = 0xFFFFFFFFu;
+
     // hb-buffer.h: HB_BUFFER_CLUSTER_LEVEL_MONOTONE_CHARACTERS = 1
     private const uint HbBufferClusterLevelMonotoneCharacters = 1;
 
@@ -96,6 +99,21 @@ internal static class HarfBuzzNative
     [DllImport(Library, EntryPoint = "hb_subset_or_fail", CallingConvention = CallingConvention.Cdecl)]
     private static extern IntPtr hb_subset_or_fail(IntPtr face, IntPtr input);
 
+    [DllImport(Library, EntryPoint = "hb_subset_plan_create_or_fail", CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr hb_subset_plan_create_or_fail(IntPtr face, IntPtr input);
+
+    [DllImport(Library, EntryPoint = "hb_subset_plan_old_to_new_glyph_mapping", CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr hb_subset_plan_old_to_new_glyph_mapping(IntPtr plan);
+
+    [DllImport(Library, EntryPoint = "hb_subset_plan_execute_or_fail", CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr hb_subset_plan_execute_or_fail(IntPtr plan);
+
+    [DllImport(Library, EntryPoint = "hb_subset_plan_destroy", CallingConvention = CallingConvention.Cdecl)]
+    private static extern void hb_subset_plan_destroy(IntPtr plan);
+
+    [DllImport(Library, EntryPoint = "hb_map_get", CallingConvention = CallingConvention.Cdecl)]
+    private static extern uint hb_map_get(IntPtr map, uint key);
+
     /// <summary>一次性整形；重复调用请改用 <see cref="HarfBuzzFace"/> 复用 face/font。</summary>
     internal static IReadOnlyList<ShapedGlyph> ShapeOnce(byte[] fontData, int faceIndex, string text)
     {
@@ -103,11 +121,19 @@ internal static class HarfBuzzNative
         return face.Shape(text);
     }
 
-    /// <summary>一次性子集化；重复调用请改用 <see cref="HarfBuzzFace"/>。</summary>
+    /// <summary>一次性子集化（RETAIN_GIDS）；重复调用请改用 <see cref="HarfBuzzFace"/>。</summary>
     internal static byte[] SubsetOnce(byte[] fontData, int faceIndex, IReadOnlyCollection<ushort> glyphIds)
     {
         using var face = new HarfBuzzFace(fontData, faceIndex);
         return face.Subset(glyphIds);
+    }
+
+    /// <summary>一次性紧凑子集化（重编号 GID 并返回 old→new 映射）；用于 CFF 字体。</summary>
+    internal static CompactSubsetResult SubsetCompactOnce(
+        byte[] fontData, int faceIndex, IReadOnlyCollection<ushort> glyphIds)
+    {
+        using var face = new HarfBuzzFace(fontData, faceIndex);
+        return face.SubsetCompact(glyphIds);
     }
 
     /// <summary>持有单个字体 face 的原生资源，支持整形与 RETAIN_GIDS 子集化。</summary>
@@ -255,6 +281,90 @@ internal static class HarfBuzzNative
             }
         }
 
+        /// <summary>
+        /// 紧凑子集化：不设 RETAIN_GIDS，HarfBuzz 保留请求字形（含 GSUB 闭包）并重编号为连续 GID，
+        /// 通过 subset_plan 的 old→new 映射回报旧 GID 的去向。
+        /// CFF 字体必须用紧凑子集：CID-keyed 大字体（6 万字形）若保留 GID 空间，
+        /// CharStrings INDEX / charset 的空槽位会带来约 190 KB 固定开销；紧凑子集仅数 KB。
+        /// </summary>
+        public CompactSubsetResult SubsetCompact(IReadOnlyCollection<ushort> glyphIds)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+
+            IntPtr input = hb_subset_input_create_or_fail();
+            if (input == IntPtr.Zero)
+                throw new ConversionException("HarfBuzz 无法创建子集输入。");
+
+            IntPtr plan = IntPtr.Zero;
+            IntPtr subsetFace = IntPtr.Zero;
+            IntPtr subsetBlob = IntPtr.Zero;
+            try
+            {
+                IntPtr glyphSet = hb_subset_input_glyph_set(input);
+                if (glyphSet == IntPtr.Zero)
+                    throw new ConversionException("HarfBuzz 无法获取子集字形集合。");
+                hb_set_add(glyphSet, 0);
+                if (glyphIds is not null)
+                {
+                    foreach (ushort gid in glyphIds)
+                    {
+                        if (gid != 0)
+                            hb_set_add(glyphSet, gid);
+                    }
+                }
+
+                plan = hb_subset_plan_create_or_fail(_face, input);
+                if (plan == IntPtr.Zero)
+                    throw new ConversionException("HarfBuzz 字体子集计划创建失败。");
+
+                IntPtr map = hb_subset_plan_old_to_new_glyph_mapping(plan);
+                if (map == IntPtr.Zero)
+                    throw new ConversionException("HarfBuzz 无法读取子集字形映射。");
+
+                var glyphMap = new Dictionary<ushort, ushort>(glyphIds?.Count ?? 0);
+                void Record(ushort oldGid)
+                {
+                    uint newGid = hb_map_get(map, oldGid);
+                    if (newGid == HbMapValueInvalid || newGid > ushort.MaxValue)
+                        throw new ConversionException("HarfBuzz 子集未保留请求的字形映射。");
+                    glyphMap[oldGid] = (ushort)newGid;
+                }
+                Record(0);
+                if (glyphIds is not null)
+                {
+                    foreach (ushort gid in glyphIds)
+                    {
+                        if (gid != 0)
+                            Record(gid);
+                    }
+                }
+
+                // 该 native 构建的 hb_subset_plan_execute_or_fail 与 hb_subset_or_fail 一样返回 face，
+                // 需要再取 blob（与既有 Subset 的实现保持一致）
+                subsetFace = hb_subset_plan_execute_or_fail(plan);
+                if (subsetFace == IntPtr.Zero)
+                    throw new ConversionException("HarfBuzz 字体子集化失败。");
+                subsetBlob = hb_face_reference_blob(subsetFace);
+                if (subsetBlob == IntPtr.Zero)
+                    throw new ConversionException("HarfBuzz 无法读取子集字体字节。");
+                uint length = hb_blob_get_length(subsetBlob);
+                IntPtr data = hb_blob_get_data(subsetBlob, out uint actualLength);
+                if (data == IntPtr.Zero || actualLength != length || length == 0)
+                    throw new ConversionException("HarfBuzz 子集字体数据无效。");
+
+                byte[] result = new byte[length];
+                Marshal.Copy(data, result, 0, (int)length);
+                return new CompactSubsetResult(result, glyphMap);
+            }
+            finally
+            {
+                if (subsetBlob != IntPtr.Zero) hb_blob_destroy(subsetBlob);
+                if (subsetFace != IntPtr.Zero) hb_face_destroy(subsetFace);
+                if (plan != IntPtr.Zero) hb_subset_plan_destroy(plan);
+                hb_subset_input_destroy(input);
+            }
+        }
+
         public void Dispose()
         {
             if (_disposed) return;
@@ -288,3 +398,6 @@ internal static class HarfBuzzNative
         }
     }
 }
+
+/// <summary>紧凑子集结果：子集字体字节与旧 GID→新 GID 映射（覆盖请求的全部字形与 0 号字形）。</summary>
+internal sealed record CompactSubsetResult(byte[] Data, IReadOnlyDictionary<ushort, ushort> GlyphMap);
