@@ -1,0 +1,67 @@
+# 子规则：XLSX 解析与映射领域约定
+
+**读取时机**：任务涉及 `Transtopdf.Xlsx`、SpreadsheetML 元素映射、单元格样式、数字格式、网格分页、打印设置时，动手前先读完本文件。
+
+本文件只记"会直接导致写错代码"的硬事实与阶段边界。方案取舍与设计见 `doc/01-总体方案与选型.md`、`doc/05-XLSX转换设计.md`。
+
+---
+
+## 1. OOXML 包入口（DocumentFormat.OpenXml，命名空间 `x:`）
+
+| Part | 用途 |
+|---|---|
+| `xl/workbook.xml` | `x:sheets/x:sheet@name/@sheetId/@r:id/@state`（`visible`/`hidden`/`veryHidden`）、`x:workbookPr@date1904`、`x:definedNames/x:definedName@name/@localSheetId`（`_xlnm.Print_Area`、`_xlnm.Print_Titles`） |
+| `xl/worksheets/sheetN.xml` | `x:sheetPr/x:pageSetUpPr`、`x:sheetFormatPr`、`x:cols/x:col`、`x:sheetData/x:row/x:c`、`x:mergeCells`、`x:pageMargins`、`x:pageSetup`、`x:printOptions`、`x:headerFooter`、`x:rowBreaks`/`x:colBreaks`、`x:drawing@r:id` |
+| `xl/styles.xml` | `x:numFmts/x:numFmt`、`x:fonts/x:font`、`x:fills/x:fill`、`x:borders/x:border`、`x:cellXfs/x:xf`、`x:cellStyleXfs`、`x:dxfs` |
+| `xl/sharedStrings.xml` | `x:sst/x:si`：文本在 `x:t` 或 `x:r/x:t` 序列（富文本需按顺序拼接） |
+| `xl/theme/theme1.xml` | 主题色与字体（样式未指定颜色时的兜底，按需解析） |
+| `xl/drawings/drawingN.xml` | `xdr:twoCellAnchor`/`xdr:oneCellAnchor`/`xdr:absoluteAnchor` 内的 `xdr:pic`（图片）、`xdr:sp`（形状）、图表引用 |
+| `xl/media/*` | 图片二进制，由 drawing 的 `a:blip@r:embed` 按 `r:id` 关联 |
+| `[Content_Types].xml` 与 `*.rels` | 内容类型与关系解析入口，禁止手工拼路径 |
+
+关系一律通过 OpenXml 的 `GetPartById(r:id)` / 关系 API 获取；`TargetMode="External"` 的外部关系不得下载。
+
+## 2. 对象映射与处理要点
+
+| 类别 | 元素 | 处理要点 |
+|---|---|---|
+| 工作表顺序与隐藏 | `x:sheets/x:sheet` | 顺序按 `workbook.xml` 的 `x:sheet` 元素顺序（不是文件名）；`@state="veryHidden"` 不导出，`hidden` 默认不导出（打印范围）；`@r:id` 取 worksheet part |
+| 单元格定位 | `x:c@r`、`x:c@t`、`x:c@s` | `r` 为 A1 引用（如 `B3`）；若 `r` 缺省按上一格列号 +1 推断（部分生成器省略）；`t` 缺省为 `n`；`t="s"` 值为 sharedStrings 索引，`inlineStr` 取 `x:is` 文本，`str` 为公式字符串结果，`b` 为 `0/1`，`e` 为错误值文本 |
+| 单元格值与公式 | `x:v` / `x:f` / `x:is` | 只取 `x:v` 缓存值渲染；`x:f` 不计算；共享公式（`x:f@t="shared"@si`）与数组公式同样只取缓存值；无 `x:v` 按空并告警一次；行/列遍历顺序不必与 `r` 一致，按 `r` 解析后的行列坐标定位 |
+| 列宽 | `x:cols/x:col@min/@max/@width/@hidden/@customWidth/@style` | `min`/`max` 为 1 起闭区间；宽度为字符单位；像素近似公式见 `doc/05` §3（默认 8.43 字符 ≈ 64px = 48pt）；`hidden="1"` 宽 0 |
+| 行高 | `x:row@r/@ht/@customHeight/@hidden` | `ht` 单位 pt；缺省用 `sheetFormatPr@defaultRowHeight`（缺省 15pt）；行可稀疏，缺失行按默认行高补位 |
+| 样式链 | `x:c@c@s` → `x:cellXfs/x:xf` | `s` 为 `cellXfs` 0 起索引（缺省 0）；`numFmtId`/`fontId`/`fillId`/`borderId` 指向对应表；对齐在 `x:alignment`（`horizontal`/`vertical`/`wrapText`/`shrinkToFit`/`indent`/`textRotation`）；`apply*` 属性通常忽略（直接使用引用的格式即可） |
+| 填充 | `x:fills/x:fill` | **索引 0/1 为保留值**（0 = none，1 = gray125），自定义填充从 2 起；`patternFill@patternType="solid"` 取 `fgColor`（`rgb` ARGB 或 `theme`+`tint`）；其他图案按纯色近似 |
+| 边框 | `x:borders/x:border` | `left`/`right`/`top`/`bottom`/`diagonal` 各自有 `style`（thin/medium/thick/dashed/dotted/double/hair/…）与 `color`；`diagonalUp`/`diagonalDown` 首版不支持 |
+| 数字格式 | `x:numFmts/x:numFmt@numFmtId/@formatCode` | 内置 ID 0–49（0 General、1 `0`、2 `0.00`、3 `#,##0`、4 `#,##0.00`、9 `0%`、10 `0.00%`、11 `0.00E+00`、14 `mm-dd-yy`、20 `h:mm`、22 `m/d/yy h:mm`、37–40 带负号/红色段、45–47 时间、49 `@`）；自定义 ID ≥ 164 查 `numFmt`；`x:numbers` 样式只放 `numFmtId` 也可；日期序列按 1900/1904 系统换算 |
+| 合并区域 | `x:mergeCells/x:mergeCell@ref` | 只有左上角单元格保存值，其余格为空；排版时内容只在左上角；跨页时按页裁剪边框/填充，内容只画在起始页 |
+| 页面设置 | `x:pageSetup`、`x:pageMargins`、`x:sheetPr/x:pageSetUpPr` | `fitToWidth`/`fitToHeight` **仅当** `pageSetUpPr@fitToPage="1"` 时生效，否则只使用 `scale`（缺省 100）；`orientation` 缺省 portrait；`paperSize` 9 = A4、1 = Letter（缺省按 A4）；`pageMargins@left/right/top/bottom/header/footer` 单位为**英寸**；缺省边距左/右 0.7、上/下 0.75、页眉页脚 0.3 英寸；`pageOrder` 缺省 `downThenOver` |
+| 打印选项 | `x:printOptions` | `gridLines`/`headings`/`horizontalCentered`/`verticalCentered` 均为 `1` 生效；默认 false |
+| 页眉页脚 | `x:headerFooter` | `oddHeader`/`oddFooter`（`even`/`first` 配合 `differentOddEven`/`differentFirst`）；格式代码 `&L`/`&C`/`&R`、`&P`（页）/`&N`（总页）/`&D`/`&T`/`&F`/`&A`/`&&` |
+| 分页符 | `x:rowBreaks/x:brk@id/@max`、`x:colBreaks` | `id` 为分页符**之前**的行号/列号（`man="1"` 为手动分页符）；自动分页由纸张与边距计算 |
+| 打印区域/标题 | `x:definedNames` | `localSheetId` 从 0 起对应 `workbook.xml` 的 sheet 顺序；`_xlnm.Print_Area` 形如 `Sheet1!$A$1:$F$50`（多区域取第一个并告警）；`_xlnm.Print_Titles` 形如 `Sheet1!$1:$1`（重复列）或 `Sheet1!$1:$1,Sheet1!$A:$B`（行列都重复） |
+| 日期系统 | `x:workbookPr@date1904` | 为 1 时 1904 系统（序列 0 = 1904-01-01）；1900 系统序列 60 为 1900-02-29 历史偏差 |
+| 错误值 | `x:c@t="e"` | 原样显示（`#DIV/0!`/`#N/A`/`#VALUE!` 等），不参与数字格式 |
+| 图片 | `x:dr` → `xdr:twoCellAnchor` 等 | `twoCellAnchor` 用 `from`/`to` 的 `col`/`colOff`/`row`/`rowOff`（偏移 EMU）定位；`oneCellAnchor` 用 `from` + `ext`；`absoluteAnchor` 用 `pos`/`ext`；JPEG/PNG 透传，其他走 `ImageFallback`；图表/形状首版占位告警 |
+
+## 3. 三个会导致渲染错误的硬事实
+
+1. **`fillId` 0/1 是保留索引**：0 为无填充、1 为 gray125；直接按 `fills` 下标取色会把“无填充”画成黑/灰。
+2. **`fitToWidth`/`fitToHeight` 要看 `fitToPage` 开关**：`sheetPr/pageSetUpPr@fitToPage="1"` 未开时，Excel 只用 `scale`；忽略这个开关会让“调整为 1 页宽”的表格被错误缩放。
+3. **共享字符串必须拼接富文本**：`x:si` 下可能是多个 `x:r/x:t` 片段（部分片段带 `xml:space="preserve"`），只读 `x:si/x:t` 会丢文字；同理 `inlineStr` 在 `x:is` 下。
+
+## 4. 安全与解析上限
+
+- `XmlReaderSettings.DtdProcessing = Prohibit`、`XmlResolver = null`；不自动下载外部关系。
+- ZIP 条目数、单条目解压大小、总解压大小沿用 `ConversionOptions` 上限；条目路径做穿越检查。
+- 单元格引用/区域解析做边界校验（列 1..16384、行 1..1048576），越界告警跳过，不按恶意坐标分配大数组。
+- 超大工作表：单元格数、共享字符串总长度、页数/绘制指令数在 3.1 评估保护上限。
+- 缺失 part、损坏样式表、未知 `r:id`：明确告警或抛 `ConversionException`，不静默失败。
+
+## 5. 阶段分级（与 `doc/05` 第 5 节一致）
+
+- **3.1 必做**：`workbook.xml`/`styles.xml`/`sharedStrings.xml`/`sheetN.xml` 基础解析；网格坐标、基础分页、文本与基本数字、字体/填充/边框/对齐/换行、隐藏行列、合并单元格、打印网格线；`XlsxConverter` 门面；`RawXlsx` 构造器、`XlsxConverterTests` 与 X1 视觉样本。
+- **3.2**：完整 `numFmt` 数字格式（日期/时间/百分比/科学计数/货币/文本/内置 ID）、`fitToPage` 与 `fitToWidth`/`fitToHeight`、`printTitles`、`pageOrder`、`rowBreaks`/`colBreaks`、页眉页脚代码、`printOptions` 的 `headings`/居中、文本溢出/`shrinkToFit`/`###`、缩进与旋转；X2 样本。
+- **3.3**：单元格图片三种锚点与裁剪、条件格式基础规则、富文本取纯文本、图表/形状占位告警；X1–Xn 视觉基线。
+- **二期/未来扩展**：图表绘制、数据透视表（取缓存值）、公式求值引擎、富文本逐段着色、条件格式全集、迷你图。
+- **不做**：宏、ActiveX、外部数据连接、公式重算。

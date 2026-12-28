@@ -7,8 +7,9 @@ C# 实现的 `docx` / `pptx` / `xlsx` → PDF 转换库，最终产物为可打�
 ## 当前状态
 
 - 阶段 0（规则与工程底座）：已完成。
-- 阶段 1（DOCX → PDF）：进行中，1.1–1.11 已完成（文本/样式/表格/页眉页脚/编号/插图/超链接与书签注释/图片裁剪/`mc:AlternateContent` 去重/文本框递归与 `wp:anchor` 浮动定位/脚注尾注/等宽分栏与分栏符/文字环绕与 `behindDoc`、`relativeHeight` 层序/`w:docGrid` 行网格吸附/CFF、OTF 字体紧凑子集嵌入/表格行跨页拆分 + S1–S11 视觉回归基线）。
-- 阶段 2 / 3（PPTX / XLSX）：DOCX 达验收基线后启动。
+- 阶段 1（DOCX → PDF）：**功能封版**（1.1–1.11），普通文档主链路可用（文本/样式/表格与行拆分/页眉页脚/编号/插图/超链接与书签注释/图片裁剪/`mc:AlternateContent` 去重/文本框递归与 `wp:anchor` 浮动定位/脚注尾注/等宽分栏与分栏符/文字环绕与 `behindDoc`、`relativeHeight` 层序/`w:docGrid` 行网格吸附/CFF、OTF 字体紧凑子集嵌入 + S1–S11 视觉回归基线）；真实样本基线与增强项列入 `PROGRESS.md`「未来扩展（DOCX）」。
+- 阶段 2（PPTX → PDF）：设计就绪（`doc/04`），2.1 启动中。
+- 阶段 3（XLSX → PDF）：设计就绪（`doc/05`），紧随阶段 2。
 
 ## 技术路线
 

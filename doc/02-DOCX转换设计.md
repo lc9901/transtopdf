@@ -89,7 +89,7 @@ IR 类型全部为 `internal`，不暴露到公开 API。
 
 - 表格行跨页拆分（1.11）：`TableLayout.LayoutTable` 在行高超过当前区域剩余高度时，若 `!row.CantSplit && !row.HeightExact` 则进入 `LayoutSplittableRow`：`BuildCellFlows` 将各单元格内容切成 `SplitSlice`（段落逐行 + 嵌套表格整体，行高/段前段后按单元格上下文计算），循环按剩余高度贪心装入并 `DrawRowFragment` 逐片段绘制；`DrawCellLine` 复用 `DrawLine` 并保持 `LayoutParagraph(allowPageBreak:false)` 的缩进/对齐/首行缩进规则；片段跨栏/页时调用 `AdvanceTableArea` 并重复表头；`MeasureRemainingRowAddedNoteHeight` 只预留剩余片段中的脚注引用。单行高度的行不会拆出空续段，固定行高 `trHeight exact` 与 `cantSplit` 保持整体移至下一栏/页。新增 `TableRowSplitTests`（8 项）。
 
-**二期**：基础形状（非矩形几何与旋转）、不等宽分栏与分栏末页等高分栏（balance）、批注与修订策略、OMML 公式、目录重算、脚注/尾注编号重启规则与尾注定位（`w:endnotePr@pos`）；文字环绕补强：`tight`/`through` 精确轮廓、表格单元格避让、锚点之前的上文回绕；文档网格补强：字符网格（`snapToChars`/`charSpace`）与网格原点（节上边距/段前间距）整体对齐。
+**二期（2026-12-28 起转入未来扩展）**：基础形状（非矩形几何与旋转）、不等宽分栏与分栏末页等高分栏（balance）、批注与修订策略、OMML 公式、目录重算、脚注/尾注编号重启规则与尾注定位（`w:endnotePr@pos`）；文字环绕补强：`tight`/`through` 精确轮廓、表格单元格避让、锚点之前的上文回绕；文档网格补强：字符网格（`snapToChars`/`charSpace`）与网格原点（节上边距/段前间距）整体对齐。按 D15，以上二期项与 1.11 遗留边界统一列入 `PROGRESS.md`「未来扩展（DOCX）」E1–E12，不再阻塞阶段 2/3 启动。
 
 **降级/占位**：OLE、图表、SmartArt、复杂渐变阴影、东亚禁则与标点压缩。
 

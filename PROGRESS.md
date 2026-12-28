@@ -5,21 +5,40 @@
 | 阶段 | 状态 | 说明 |
 |---|---|---|
 | 阶段 0：规则与工程底座 | **已完成** | `.ai/` 规则、同步脚本、README、`doc/` 三份文档、`src/` 六项目骨架齐备；`SourceLink 8.0.0` 下 6 项目 `dotnet build -c Release` 全部成功（2 条无 Git 仓库警告属预期） |
-| 阶段 1：DOCX → PDF 可用 | **进行中** | 1.1–1.11 已完成；1.11 完成表格行跨页拆分（`cantSplit`/`exact` 不拆，其余超高行按单元格段落行切分续栏/页并重复表头，片段边界不画上/下边框）；S2 基线更新为 2 页；111/111 测试通过；下一步真实 Word 样本基线与图片格式扩展 |
-| 阶段 2：PPTX → PDF | 未开始 | DOCX 达基线后启动 |
-| 阶段 3：XLSX → PDF | 未开始 | DOCX 达基线后启动 |
+| 阶段 1：DOCX → PDF 可用 | **已完成（功能封版）** | 1.1–1.11 已落地（文本样式/表格与行拆分/页眉页脚/编号/插图/超链接书签/文本框与浮动/脚注尾注/分栏/文字环绕层序/文档网格/CFF 子集/表格行拆分）；S1–S11 合成样本基线、111/111 测试通过；真实 Word 样本基线与剩余增强项转入「未来扩展（DOCX）」（D15，2026-12-28 用户决定） |
+| 阶段 2：PPTX → PDF | **进行中（设计就绪）** | `doc/04-PPTX转换设计.md` 与 `.ai/modules/pptx.md` 已就绪；待确认公开 API 与项目结构后实施 2.1（解析与基础渲染） |
+| 阶段 3：XLSX → PDF | 未开始（设计就绪） | `doc/05-XLSX转换设计.md` 与 `.ai/modules/xlsx.md` 已就绪；紧随阶段 2 启动 3.1（解析与基础表格分页） |
 
 ## 下一步
 
-1. 用真实 Word 样本替换 `VisualSamples` 的合成 S1–S11 并重新生成 `tests/baselines/` 基线（比对流程与阈值不变，基线更新需在变更记录注明样本来源）。
-2. 图片可选格式（BMP/GIF/TIFF/WEBP）与 EMF/WMF：当前统一走 `ImageFallbackPolicy`，后续可接 SkiaSharp 解码附属包。
-3. 中文字体来源按 D8：宿主系统字体 + `ConversionOptions.FontDirectories`；开源 CJK 附属包待定。
-4. 脚注/尾注编号重启规则（`numRestart` ≠ `continuous`）当前仅记告警并按全文连续编号；尾注定位（`w:endnotePr` 的 `pos`）仍固定为文末单独成页。
-5. 分栏补强：不等宽分栏（`w:col` 各自宽度）当前回落等宽并告警；分栏末页等高分栏（Word 的 balance）未实现，末页仍按「先填满第一栏」排布，待真实样本确认需求。
-6. 文字环绕补强：`wrapTight`/`wrapThrough` 当前按外接矩形近似；表格单元格不参与页面避让区；仅从锚点所在行向下生效，锚点之前已排好的上文不回绕。
-7. 文档网格补强：字符网格（`snapToChars` 与 `linesAndChars` 的 `charSpace`）仅读取并告警，未实现；逐行取整未做网格原点整体对齐（首行从段前间距后的自然位置起算，段前间距非 `linePitch` 整数倍时首行可能偏离网格线）。
-8. CFF 补强：CFF-in-TTC 未支持/未测试，CFF2 可变字体明确抛错；CFF 字体夹具为 OFL 开源字体裁剪所得。
-9. 表格补强：拆分行当前仅按段落行切分（嵌套表格整体不拆、`trHeight exact` 行不拆）；拆分行内单元格段落不参与页面浮动对象避让区；`keepLines`/`keepNext` 在单元格内不生效（与既有单元格行为一致）。
+1. 阶段 2.1（PPTX 骨架与基础渲染）：新增 `src/Transtopdf.Pptx/Transtopdf.Pptx.csproj`（引用 Core/OpenXml）与 `PptxConverter` 门面，`Transtopdf` 主包与 `Transtopdf.Tests` 增加项目引用；`PptxParser` 解析 `ppt/presentation.xml`（`p:sldSz`、`p:sldIdLst` 顺序与隐藏标记）、`ppt/slides/slideN.xml`、关系与图片 part；`PptxLayoutEngine` 先支持 `p:bg` 纯色背景、`p:sp` 矩形/文本框（`a:txBody` 段落、`a:rPr` 字体字号颜色粗斜、`a:pPr` 对齐与缩进、`bodyPr` 内边距与垂直锚点）、`p:pic` JPEG/PNG、`a:ln` 线条；输出 `DrawCommand` 交 `PdfWriter`；新增 `RawPptx` 最小包构造器、`PptxConverterTests` 与 P1 视觉样本。
+2. 阶段 2.2（PPTX 主题与继承）：`PptxParser` 增加 `theme1.xml`（`clrScheme`/`fontScheme`）、`slideMaster`/`slideLayout` 与 `p:txStyles` 解析，`SlideStyleResolver` 实现 `schemeClr` 变换（`tint`/`shade`/`lumMod`/`lumOff`/`satMod`/`alpha`）、占位符按 idx/type 继承几何与文本样式、项目符号与多级缩进、行距与段前段后、`normAutofit`/`spAutoFit` 基础策略。
+3. 阶段 2.3（PPTX 表格与几何）：`PptxLayoutEngine` 增加 `a:tbl` 单元格排版（列宽、行高自动增高、边框底纹、合并）、`p:grpSp` 子坐标变换（`chOff`/`chExt`）、`rot`/`flipH`/`flipV`、`a:custGeom` 路径、线条虚线与箭头；新增 P2 视觉样本。
+4. 阶段 2.4（PPTX 图表、超链接与降级）：`a:hlinkClick` 复用 `PdfLinkAnnotation`；`c:chart` 柱/折线/饼图基础绘制（视样本）；SmartArt/OLE/媒体走占位与告警；P1–Pn 基线。
+5. 阶段 3.1（XLSX 骨架与基础分页）：新增 `src/Transtopdf.Xlsx/Transtopdf.Xlsx.csproj` 与 `XlsxConverter` 门面；`XlsxParser` 解析 `xl/workbook.xml`（表顺序/隐藏）、`styles.xml`（`cellXfs`/字体/填充/边框/对齐）、`sharedStrings.xml`、`xl/worksheets/sheetN.xml`（行/单元格/`cols`/`mergeCells`/`pageSetup`/`pageMargins`/`sheetFormatPr`/`definedNames` 打印区域）；`XlsxLayoutEngine` 按列宽行高生成网格并按纸张与边距自动分页，输出字体/填充/九向边框/对齐文本；新增 `RawXlsx` 构造器、`XlsxConverterTests` 与 X1 视觉样本。
+6. 阶段 3.2（XLSX 数字格式与打印设置）：`NumberFormatter` 覆盖内置 `numFmtId` 与自定义 `numFmt` 代码（General/整数/小数/千分位/百分比/科学计数/日期时间/文本 `@`）；`XlsxLayoutEngine` 增加 `fitToWidth`/`fitToHeight` 缩放、`printTitles` 重复标题行/列、`pageSetup@scale`/`pageOrder`/`rowBreaks`/`colBreaks`、`headerFooter` 的 `&P`/`&N` 等代码、`printOptions` 的网格线与行列标题、文本溢出与自动换行、缩进与旋转。
+7. 阶段 3.3（XLSX 增强）：单元格图片锚点（`twoCellAnchor`/`oneCellAnchor`/`absoluteAnchor`）、条件格式基础规则、富文本取纯文本、图表/SmartArt 占位告警；X1–Xn 视觉基线。
+
+（原 DOCX 遗留项已整理到下方「未来扩展（DOCX）」，不再占用当前排期。）
+
+## 未来扩展（DOCX，2026-12-28 转入）
+
+以下为 DOCX 已识别、按用户 2026-12-28 决定（D15）暂不排期的项（原「下一步」遗留项整理为 E1–E12）：
+
+| 编号 | 方向 | 当前状态与后续做法 |
+|---|---|---|
+| E1 | 真实 Word 样本基线 | S1–S11 仍为 `VisualSamples` 合成样本；取得真实 docx 后替换并重生成 `tests/baselines/`（D14 流程不变，需逐张人工核对） |
+| E2 | 图片格式扩展 | BMP/GIF/TIFF/WEBP 可接可选 SkiaSharp 附属包解码；EMF/WMF 专用渲染器；当前统一走 `ImageFallbackPolicy` 占位/跳过/抛错 |
+| E3 | 中文字体附属包 | 按 D8：默认宿主系统字体 + `ConversionOptions.FontDirectories`；是否提供 SIL OFL 的 `Transtopdf.Fonts.Cjk` 待定 |
+| E4 | 脚注/尾注补强 | `numRestart` ≠ `continuous` 的编号重启（当前告警并按全文连续编号）；`w:endnotePr@pos` 尾注定位（当前固定文末另起一页） |
+| E5 | 分栏补强 | 不等宽分栏（`w:col` 各自宽度，当前回落等宽并告警）；分栏末页等高分栏（balance，末页仍先填满第一栏） |
+| E6 | 文字环绕补强 | `wrapTight`/`wrapThrough` 按外接矩形近似（已告警一次），精确轮廓后续再做；表格单元格参与页面避让；锚点之前已排好的上文回绕 |
+| E7 | 文档网格补强 | 字符网格（`snapToChars` 与 `linesAndChars` 的 `charSpace`）仅读取并告警；按 `topMargin + k × linePitch` 整体对齐网格原点（当前逐行向上取整） |
+| E8 | CFF 补强 | CFF-in-TTC 未支持/未测试；CFF2 可变字体明确抛 `ConversionException`；测试夹具为 OFL 裁剪版（`src/Transtopdf.Tests/Fonts/`，不随主包分发） |
+| E9 | 表格补强 | 拆分行内嵌套表格可拆（当前整体随片段移动）；拆分行内 `keepLines`/`keepNext`；拆分行参与浮动对象避让 |
+| E10 | 基础形状与批注 | 非文本框的 DrawingML 基础形状/旋转/组合未实现（VML 文本框除外）；批注不渲染；修订默认接受（`AcceptRevisions=true`） |
+| E11 | OMML 公式 | `m:oMath`/`m:oMathPara` 当前按占位对象输出，后续按 OMML → 文本/几何排版实现 |
+| E12 | 目录重算 | 当前渲染域缓存文本，不重算页码；显式重算需求再评估 |
 
 ## 变更记录
 
@@ -45,6 +64,7 @@
 - 2026-12-28：阶段 1.9 落地 `w:docGrid` 行网格吸附：①`SectionModel` 增 `DocGridType`/`DocGridLinePitch`/`DocGridCharSpace` 与 `HasLineGrid`（仅 `type=lines/linesAndChars` 且 `linePitch>0` 启用，`default`/缺省无网格、`snapToChars` 仅字符网格），`DocxParser.ApplySection` 解析 `sectPr/docGrid`；`ParagraphProperties` 增可空 `SnapToGrid`（`w:pPr/w:snapToGrid`，`val=0/false/off` 为关），`StyleResolver` 沿样式链继承、`ResolvedParagraph.SnapToGrid` 缺省 true。②`LayoutEngine` 新增 `DocGridActive`（仅正文主流程 `allowPageBreak=true` 且非 `_suppressWrap`/`_renderingNotes`、节启用行网格、段落未关闭吸附）、`SnapAutoLineHeight`（向上取整为 `linePitch` 整数倍，自然行高 ≤ 一格取一格；含图片/文本框的行保持自然高度）、`ResolveLineHeight`/`EstimateLineHeight`（统一 exact/atLeast/auto 与网格规则，供 `LayoutParagraph` 逐行、`KeepLines` 整段估算与环绕纵向带估算共用）；`ReportDocGridLimitations` 对 `snapToChars` 与 `charSpace>0` 记告警。表格单元格、文本框、页眉页脚与注区不吸附（与各自高度测量保持一致）。③新增 `DocGridTests`（13 项：21pt/15.6pt 吸附、18pt 字号跨两格 42pt、`exact`/`atLeast` 不吸附、`snapToGrid=0` 紧凑并恢复、无网格/`default`/缺 `type`/`snapToChars` 不吸附、`linesAndChars` 吸附并告警、行内文本框行不吸附、表格单元格行高与行内文字仅随表格整体移动 6pt、模型字段解析）与 S11 视觉样本（`tests/baselines/S11-p1.png`，1 页 / 27,020 B / 字体流压缩 21,676 B、解压 251,264 B），其余基线未变。`dotnet build -c Release` 6 项目成功，`dotnet test -c Release` 95/95 通过；`link-ai-rules.mjs --check` 退出码 0。
 - 2026-12-28：阶段 1.10 落地 CFF/OTF 字体子集化（策略经用户确认：**紧凑子集 + 重映射**）：①新增 `Core/CffFont.cs`（只读 CFF 1.x：Name/Top DICT/String/CharStrings INDEX、`ROS` 判 CID-keyed、charset 格式 0/1/2 得 GID→CID、CFF2 抛 `ConversionException`、64 MB 上限）；`TrueTypeFont` 将 `OTTO` 识别为 CFF 并提供 `TryGetTableRange`/`GetTableData`。②`HarfBuzzNative` 新增 `hb_subset_plan_create_or_fail`/`hb_subset_plan_old_to_new_glyph_mapping`/`hb_subset_plan_execute_or_fail`/`hb_map_get` 与 `SubsetCompact`（不设 `RETAIN_GIDS`，返回子集字节与含 0 号字形的 old→new GID 映射）；实测确认 native 的 `execute_or_fail` 返回 **face 句柄** 而非 blob，须再 `hb_face_reference_blob`。③`PdfWriter.WriteCffFontObjects`：`Type0` + `CIDFontType0`（**无** `/CIDToGIDMap`）+ `/FontFile3 /Subtype /CIDFontType0C` + `/Length1` + `/W` + `/ToUnicode` + `/CIDSystemInfo`（取 CFF ROS）；`FontGroup.CodeByGlyph` 将旧 GID 映射到新 GID，再由 `CffFont.GetCid(新GID)` 得 PDF 编码（name-keyed 即新 GID，CID-keyed 经 charset 还原原 CID），内容流、`/W`、`/ToUnicode` 按新编码重排；CID 为 0、重复或缺失即抛 `ConversionException`。④实测：夹具 `Inter-Regular.otf`（22,696 B，name-keyed）PDF 3,148 B / CFF 流 1,564 B；`NotoSansCJKsc-Regular.otf`（18,112 B，CID-keyed）PDF 5,928 B / CFF 流 4,420 B；探针用完整原始 OTF，Noto Sans CJK SC（16.4 MB / 65,535 字形）PDF 7,869 B（字体流 5,678 B 压缩）、Inter（259 KB）PDF 5,671 B，文本抽取与渲染人工核对通过（对比 `RETAIN_GIDS` 子集 689,584 B 说明紧凑子集必要）。⑤新增测试夹具 `Tests/Fonts/`（含 `LICENSE-Inter.txt`、`LICENSE-Noto-CJK.txt`，SIL OFL 1.1）与 `CffFontTests`（8 项：解析识别、CFF2 报错、紧凑子集重映射、CID 保留、渲染+抽取两个写入用例、TTF+CFF 混排、DOCX 端到端）。`dotnet build -c Release` 6 项目成功，`dotnet test -c Release` 103/103 通过，S1–S11 基线未变；`link-ai-rules.mjs --check` 退出码 0。
 - 2026-12-28：阶段 1.11 落地表格行跨页拆分：①`TableLayout.LayoutTable` 在行高超过当前栏/页剩余空间时，若 `!row.CantSplit && !row.HeightExact` 走 `LayoutSplittableRow`：`BuildCellFlows` 把各单元格内容切成 `SplitSlice`（段落逐行 + 嵌套表格整体，行高/段前段后按单元格上下文计算，单元格不吸附文档网格），按剩余高度逐格贪心装入完整行，片段高度取各格最大者；`DrawRowFragment` 逐片段绘制（底纹、边框、内容），`DrawCellLine` 复用 `DrawLine` 并保持 `LayoutParagraph(allowPageBreak=false)` 的缩进/对齐/首行缩进/编号对齐；片段不跨空：单行高度的行不拆出空续段，行最小高度 `w:trHeight` 在末段补齐。②片间断栏/断页调用 `AdvanceTableArea` 重复表头；分页/分栏处不绘制片段下边框与续段上边框，左右边框与底纹连续；`MeasureRemainingRowAddedNoteHeight` 只预留剩余片段中的脚注引用。③`MeasureRowHeight` 拆出 `MeasureRowContentHeight` 供拆分判定，原有 `cantSplit`、嵌套表格与单行路径保持不变。④新增 `TableRowSplitTests`（8 项：超高行跨页拆分与坐标差/全文抽取、cantSplit 整行移页、trHeight exact 不拆、片断边框与底纹、续页重复表头、双列独立游标、双栏节续排到下一栏、嵌套表格整体不拆）。⑤**视觉基线更新（D14）**：`S2-p1.png`、`S2-p2.png` 重生成并删除 `S2-p3.png`——S2 第 22 行在页底拆为两段（首行在第 1 页、次行续第 2 页并重复表头），总页数 3→2；逐张人工核对两页，分页处无横边框、竖线与底纹连续；S2 实测 2 页 / PDF 18,689 B / 字体流压缩 10,811 B、解压 221,692 B。其余 S1、S3–S11 基线未变。`dotnet build -c Release` 6 项目成功，`dotnet test -c Release` 111/111 通过；`link-ai-rules.mjs --check` 退出码 0。
+- 2026-12-28：DOCX 功能封版并转入阶段 2/3（用户决定，D15）：将原「下一步」DOCX 遗留项整理为「未来扩展（DOCX）」E1–E12（真实样本基线、图片格式、CJK 附属包、脚注/尾注、分栏、环绕、网格、CFF、表格、基础形状与批注、OMML、目录重算）；新增 `doc/04-PPTX转换设计.md`、`doc/05-XLSX转换设计.md`、`.ai/modules/pptx.md`、`.ai/modules/xlsx.md`；更新 `.ai/rules.md`（阶段推进/项目分层/子规则索引）、`doc/01`（新增 D15、覆盖评估、阶段划分）、`doc/02`（二期说明指向未来扩展）、`doc/README.md`、`README.md`。本次仅文档与规则变更，未新增代码；代码基线仍为提交 `b686aaa`（111/111 通过）。
 
 ## 待确认
 
@@ -55,6 +75,9 @@
 - 分栏当前仅支持等宽：`w:equalWidth="0"` 且各栏宽度不等时回落等宽并告警；分栏末页等高分栏（balance）未实现。是否有真实文档依赖这两项，待样本确认后再排期。
 - 文档网格当前仅做逐行向上取整：字符网格（`snapToChars`/`charSpace`）未实现仅告警；未做网格原点整体对齐（首行从段前间距后的自然位置起算）。若真实中文 Word 文档出现「首行偏离网格线」或字符网格需求，再按样本评估是否按 `topMargin + k × linePitch` 吸附基线。
 - CFF 子集化边界：仅 CFF 1.x，CFF2 可变字体明确抛错；CFF-in-TTC 未支持/未测试；测试夹具为 OFL 字体裁剪版（`src/Transtopdf.Tests/Fonts/`），不随主包分发；若需支持 CFF2 或字体集合内 CFF，需另行评估（HarfBuzz 有 CFF2 支持，但 PDF 需换 `CIDFontType0C` 以外的处理路径或先实例化）。
+- PPTX / XLSX 公开 API 与项目结构（见 `doc/04` §6–7、`doc/05` §6–7）：新增 `public static class PptxConverter` / `XlsxConverter`（与 `DocxConverter` 同构的 4 个重载，复用 `ConversionOptions`），新增 `src/Transtopdf.Pptx`、`src/Transtopdf.Xlsx` 项目并加入解决方案、主包与测试引用；属公开 API 与 `.csproj` 变更，待用户确认后开始 2.1 / 3.1 编码。
+- PPTX 边界待定：隐藏幻灯片（`p:sld@show="0"`）默认跳过并告警；图表（`c:chart`）/SmartArt/OLE/媒体先占位 + 告警；备注页不导出；幻灯片尺寸（`p:sldSz`）直接作为 PDF 页面尺寸（每张幻灯片一页）；动画/切换静态忽略。
+- XLSX 边界待定：公式只取缓存值 `v`，无缓存值按空单元格并告警（不实现公式求值引擎）；单元格总量与文本长度上限是否设为 `ConversionOptions` 新选项待 3.1 评估；图表占位；日期按 1900/1904 日期系统换算；打印网格线与标题默认遵循工作表 `printOptions`。
 
 ## 协作约定
 
