@@ -16,10 +16,10 @@
   - **不使用 Office / WPS / OnlyOffice / LibreOffice / COM 自动化 / 任何外部转换进程**，全部在进程内完成。
   - **字体裁剪是硬指标**：PDF 必须嵌入实际使用字形的子集，不得整份嵌入字体。实测中文字体（300–500 个不同汉字）的嵌入字体流总量应控制在几十至一两百 KB 量级，不得出现十几 MB 的整字体流。
   - **PDF 生成走自研写入器 + HarfBuzz `hb-subset`**；PDFiumCore 不进生成链路，只做输出校验与视觉回归。
-  - **主 DLL 最小运行时依赖**：`DocumentFormat.OpenXml` + `HarfBuzzSharp`。JPEG/PNG 插图由写入器直接透传；SkiaSharp 与 PDFiumCore 均为可选/测试依赖，不得强塞进主包。
+  - **主 DLL 最小运行时依赖**：`DocumentFormat.OpenXml` + `HarfBuzzSharp`，纯文本另需 `System.Text.Encoding.CodePages`（微软官方 MIT，仅用于 GBK/GB18030 解码，D18）。JPEG/PNG 插图由写入器直接透传；SkiaSharp 与 PDFiumCore 均为可选/测试依赖，不得强塞进主包。
   - **许可红线**：主包及其依赖必须为可随 NuGet 自由分发的宽松许可（MIT / Apache-2.0）。禁止引入 QuestPDF（Community License 限制通用 PDF 生成库）、`SixLabors.ImageSharp` 3+（Split License，4.0 起直接依赖需构建期 license key）、AGPL/商业库、需商业授权的字体。
   - **公开 API 契约**：无静态全局可变状态、线程安全、异常类型公开稳定、语义化版本；不得把内部 IR 类型暴露到公开 API。
-  - **阶段推进（D15）**：DOCX 已功能封版（1.1–1.11），遗留项统一列在 `PROGRESS.md`「未来扩展（DOCX）」，不再阻塞后续阶段；当前按 `doc/04`、`doc/05` 依次推进 PPTX 与 XLSX，新格式必须复用 `Transtopdf.Core` 与 `Transtopdf.Pdf`，不得另起 PDF 输出。
+  - **阶段推进（D15/D18）**：DOCX 已功能封版（1.1–1.11），遗留项统一列在 `PROGRESS.md`「未来扩展（DOCX）」，不再阻塞后续阶段；PPTX（`doc/04`）、XLSX（`doc/05`）、纯文本 TXT（`doc/06`，`Transtopdf.PlainText` + `TxtConverter`，D18）均已落地；新格式必须复用 `Transtopdf.Core` 与 `Transtopdf.Pdf`，不得另起 PDF 输出。
 
 ---
 
@@ -112,7 +112,7 @@
 
 - 目标框架默认 `net8.0`；所有代码放 `src/`，所有文档放 `doc/`，根目录只放 `README.md` 与 `PROGRESS.md`。
 - 构建产物、依赖缓存一律在 `src/` 内（如 `src/build/bin/`、`src/*/obj/`），不提交。
-- 分层项目：`Transtopdf.Core`（IR、公共模型、异常、字体注册表）、`Transtopdf.Docx`、`Transtopdf.Pptx`（阶段 2 新增）、`Transtopdf.Xlsx`（阶段 3 新增）、`Transtopdf.Pdf`（`IPdfWriter` + 自研写入器 + 子集化）、`Transtopdf`（NuGet 主包门面）、`Transtopdf.Tests`、`Transtopdf.Samples`。
+- 分层项目：`Transtopdf.Core`（IR、公共模型、异常、字体注册表）、`Transtopdf.Docx`、`Transtopdf.Pptx`（阶段 2 新增）、`Transtopdf.Xlsx`（阶段 3 新增）、`Transtopdf.PlainText`（阶段 4 新增，TXT 解析与排版）、`Transtopdf.Pdf`（`IPdfWriter` + 自研写入器 + 子集化）、`Transtopdf`（NuGet 主包门面）、`Transtopdf.Tests`、`Transtopdf.Samples`。
 
 ### 7.2 流水线分层（不得破坏）
 
@@ -140,7 +140,7 @@ OOXML 解析（DocumentFormat.OpenXml）→ 文档 IR → 布局引擎 → 绘�
 
 ### 7.4 阶段推进
 
-- DOCX 已功能封版（D15）：真实样本基线与增强项列入 `PROGRESS.md`「未来扩展（DOCX）」，不阻塞后续阶段；PPTX / XLSX 的设计与阶段分级见 `doc/04`、`doc/05`，设计范围以 `doc/04`/`doc/05` 为准（各里程碑仍先设计后编码，新增 `.csproj`、公开 API、IR 公共类型变更照常走审批）。
+- DOCX 已功能封版（D15）：真实样本基线与增强项列入 `PROGRESS.md`「未来扩展（DOCX）」，不阻塞后续阶段；PPTX / XLSX / 纯文本的设计与阶段分级见 `doc/04`、`doc/05`、`doc/06`，设计范围以对应文档为准（各里程碑仍先设计后编码，新增 `.csproj`、公开 API、IR 公共类型变更照常走审批）。
 - 后续格式复用 `Transtopdf.Core` 的 IR 基类、字体子集管线与 `IPdfWriter`，不得另起一套 PDF 输出。
 
 ## 8. 依赖、环境与配置
@@ -257,6 +257,7 @@ OOXML 解析（DocumentFormat.OpenXml）→ 文档 IR → 布局引擎 → 绘�
 | 涉及 DOCX 解析、OOXML 元素映射、域缓存、表格、文本框、目录 | `.ai/modules/docx.md` |
 | 涉及 PPTX 解析、主题/版式继承、形状几何、幻灯片文本排版 | `.ai/modules/pptx.md` |
 | 涉及 XLSX 解析、单元格样式、数字格式、网格分页、打印设置 | `.ai/modules/xlsx.md` |
+| 涉及纯文本（TXT）编码探测、解析、折行分页版式、`TxtConverter` | `.ai/modules/plaintext.md` |
 | 涉及 PDF 写入、字体裁剪、图像嵌入、输出校验、依赖许可 | `.ai/modules/pdf-backend.md` |
 
 新增模块子规则时同步更新本节索引。

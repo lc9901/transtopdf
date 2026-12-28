@@ -72,6 +72,17 @@ public sealed class VisualRegressionTests
         AssertVisualBaselines(sampleId, pdf.ToArray(), expectedPages);
     }
 
+    /// <summary>纯文本阶段视觉基线：T1（编码/中英混排/折行/制表符/换页符/自动分页）。</summary>
+    [Theory]
+    [InlineData("T1", 3)]
+    public void Txt_Samples_MatchVisualBaselines(string sampleId, int expectedPages)
+    {
+        using var txt = VisualSamples.BuildTxt(sampleId);
+        using var pdf = new MemoryStream();
+        TxtConverter.Convert(txt, pdf);
+        AssertVisualBaselines(sampleId, pdf.ToArray(), expectedPages);
+    }
+
     private void AssertVisualBaselines(string sampleId, byte[] bytes, int expectedPages)
     {
         var pages = PdfiumHelper.RenderPagesRgb(bytes, RenderDpi);

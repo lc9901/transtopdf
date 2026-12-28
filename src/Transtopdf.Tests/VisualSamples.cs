@@ -1360,4 +1360,65 @@ internal static class VisualSamples
             new RawXlsxOptions(StylesXml: styles, DrawingXml: drawing,
                 ImageBytes: ImageConversionTests.MakeRgbPng(16, 10)));
     }
+
+    /// <summary>
+    /// T1：阶段 4 纯文本样本——UTF-8 编码、中英文混排、英文按词折行、长 URL 强拆、
+    /// 制表符多级缩进、空行保留、换页符（\f）强制分页与超过单页行数后的自动分页。
+    /// </summary>
+    public static MemoryStream BuildTxt(string sampleId)
+    {
+        if (sampleId != "T1")
+            throw new ArgumentOutOfRangeException(nameof(sampleId), sampleId, "未知纯文本样本编号。");
+
+        var sb = new StringBuilder();
+        void L(string s = "") => sb.Append(s).Append('\n');
+
+        L("Transtopdf 纯文本转换样本 T1");
+        L("知识库文档归档 · 会议纪要");
+        L("==================================================");
+        L();
+        L("时间：2026-12-28 14:00");
+        L("地点：三楼会议室");
+        L("记录人：小布");
+        L("参会人：产品、研发、测试、运维");
+        L();
+        L("一、背景与目标");
+        L();
+        L("企业知识库需要把历史归档的纯文本资料（产品手册、会议纪要、运维日志）批量转换为 PDF，");
+        L("以便统一归档与全文检索。本次评审确认纯文本转换的版式与编码处理要求如下：");
+        L();
+        L("1. 中英文混排默认可读：中文缺字时回退黑体，英文按原字体排版。");
+        L("2. 长行自动折行：英文按单词边界换行，中文按字断行，超长 URL 按字符强制拆分。");
+        L("3. 空行保留行距；默认 A4 纵向、四边 1 英寸页边距、五号（10.5pt）字号、1.5 倍行距。");
+        L();
+        L("二、编码支持");
+        L();
+        L("   编码          基本特征                        典型来源");
+        L("   ------------  ------------------------------  --------------------");
+        L("   UTF-8         带或不带 BOM 均可               现代编辑器默认编码");
+        L("   UTF-16 LE     带 BOM（FF FE）                记事本“Unicode”");
+        L("   GB18030       无 BOM，中文双字节              记事本“ANSI”（中文 Windows）");
+        L("   UTF-32        带 BOM，四字节 NUL 垫位          少数跨平台工具");
+        L();
+        L("说明：无 BOM 的 UTF-16 按 NUL 字节分布启发式识别；极少数 GBK 字节序列恰好构成合法 UTF-8 时可能误判。");
+        L();
+        L("三、长行折行验证（英文按单词边界折行）");
+        L();
+        L("This paragraph is intentionally long to verify that English words wrap at word boundaries instead of being split in the middle of a word. When a single token is longer than the available line width -- such as https://intranet.example.com/knowledge-base/docs/reports/2026/annual-summary-final-v2.pdf -- it is broken down character by character so that no text is lost.");
+        L();
+        L("四、制表符与缩进");
+        L();
+        L("\t一级缩进（行首一个 Tab 制表位）");
+        L("\t\t二级缩进（行首两个 Tab 制表位）");
+        L("非缩进的普通正文行用于对照。");
+        L();
+        L("\f附录 A · 换页符（Form Feed）之后的新页，正文自页边距起排");
+        L();
+        L("A.1 自动分页验证：以下逐行列举，累计行数超过单页容量（44 行）后自动进入下一页。");
+        for (int i = 1; i <= 50; i++)
+            L($"第 {i:00} 条：纯文本自动分页测试行，用于验证行距与页间连续性。");
+
+        byte[] bytes = new UTF8Encoding(false).GetBytes(sb.ToString());
+        return new MemoryStream(bytes);
+    }
 }
