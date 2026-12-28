@@ -43,15 +43,19 @@ internal static class XlsxParser
         bool date1904 = Attr(wbRoot.Element(X + "workbookPr"), "date1904") is "1" or "true";
         var model = new WorkbookModel { Date1904 = date1904, Styles = styles };
 
-        // definedNames 中 Print_Area 按 localSheetId 挂到对应工作表
+        // definedNames 中 Print_Area / Print_Titles 按 localSheetId 挂到对应工作表
         var printAreas = new Dictionary<int, string>();
+        var printTitles = new Dictionary<int, string>();
         foreach (var dn in wbRoot.Element(X + "definedNames")?.Elements(X + "definedName")
                  ?? Enumerable.Empty<XElement>())
         {
-            if (Attr(dn, "name") != "_xlnm.Print_Area") continue;
+            string? name = Attr(dn, "name");
+            if (name != "_xlnm.Print_Area" && name != "_xlnm.Print_Titles") continue;
             int localSheetId = (int)AttrDouble(dn, "localSheetId");
             string? value = dn.Value?.Trim();
-            if (!string.IsNullOrEmpty(value)) printAreas[localSheetId] = value;
+            if (string.IsNullOrEmpty(value)) continue;
+            if (name == "_xlnm.Print_Area") printAreas[localSheetId] = value;
+            else printTitles[localSheetId] = value;
         }
 
         int sheetIndex = 0;
@@ -82,7 +86,7 @@ internal static class XlsxParser
                 continue;
             }
             var ws = ParseWorksheet(wsPart, sheetIndex, name, styles, sharedStrings,
-                printAreas.GetValueOrDefault(sheetIndex), warnings);
+                printAreas.GetValueOrDefault(sheetIndex), printTitles.GetValueOrDefault(sheetIndex), warnings);
             if (ws is not null) model.Sheets.Add(ws);
             sheetIndex++;
         }
@@ -248,7 +252,7 @@ internal static class XlsxParser
     // ---------------- 工作表 ----------------
 
     private static SheetModel? ParseWorksheet(WorksheetPart part, int index, string name,
-        StyleTable styles, List<string> sharedStrings, string? printArea, WarningSink warnings)
+        StyleTable styles, List<string> sharedStrings, string? printArea, string? printTitles, WarningSink warnings)
     {
         var root = LoadPart(part)?.Root;
         if (root is null || root.Name != X + "worksheet")
@@ -271,6 +275,8 @@ internal static class XlsxParser
             PrintArea = printArea,
         };
         ParsePageSetup(root, sheet.PageSetup, warnings);
+        if (!string.IsNullOrWhiteSpace(printTitles))
+            ParsePrintTitles(printTitles!, sheet, warnings);
 
         foreach (var col in root.Element(X + "cols")?.Elements(X + "col") ?? Enumerable.Empty<XElement>())
         {
@@ -329,6 +335,7 @@ internal static class XlsxParser
                     continue;
                 }
                 c = col;
+                lastRow = Math.Max(lastRow, row);
                 lastCol = Math.Max(lastCol, col);
                 if (++cellCount > maxCells)
                     throw new ConversionException("XLSX 单元格数量超过安全上限。");
@@ -430,6 +437,8 @@ internal static class XlsxParser
             page.RightMargin = Math.Max(0, AttrDouble(margins, "right", 0.7)) * PointsPerInch;
             page.TopMargin = Math.Max(0, AttrDouble(margins, "top", 0.75)) * PointsPerInch;
             page.BottomMargin = Math.Max(0, AttrDouble(margins, "bottom", 0.75)) * PointsPerInch;
+            page.HeaderMargin = Math.Max(0, AttrDouble(margins, "header", 0.3)) * PointsPerInch;
+            page.FooterMargin = Math.Max(0, AttrDouble(margins, "footer", 0.3)) * PointsPerInch;
         }
         var setup = root.Element(X + "pageSetup");
         if (setup is not null)
@@ -456,6 +465,92 @@ internal static class XlsxParser
             (page.PaperWidth, page.PaperHeight) = (page.PaperHeight, page.PaperWidth);
         var printOptions = root.Element(X + "printOptions");
         page.GridLines = Attr(printOptions, "gridLines") is "1" or "true";
+        page.Headings = Attr(printOptions, "headings") is "1" or "true";
+        page.HorizontalCentered = Attr(printOptions, "horizontalCentered") is "1" or "true";
+        page.VerticalCentered = Attr(printOptions, "verticalCentered") is "1" or "true";
+
+        var hf = root.Element(X + "headerFooter");
+        if (hf is not null)
+        {
+            page.HeaderFooter = new HeaderFooterModel(
+                OddHeader: hf.Element(X + "oddHeader")?.Value,
+                OddFooter: hf.Element(X + "oddFooter")?.Value,
+                EvenHeader: hf.Element(X + "evenHeader")?.Value,
+                EvenFooter: hf.Element(X + "evenFooter")?.Value,
+                FirstHeader: hf.Element(X + "firstHeader")?.Value,
+                FirstFooter: hf.Element(X + "firstFooter")?.Value,
+                DifferentOddEven: Attr(hf, "differentOddEven") is "1" or "true",
+                DifferentFirst: Attr(hf, "differentFirst") is "1" or "true");
+        }
+
+        ParsePageBreaks(root.Element(X + "rowBreaks"), page.RowBreaks, warnings);
+        ParsePageBreaks(root.Element(X + "colBreaks"), page.ColBreaks, warnings);
+    }
+
+    private static void ParsePageBreaks(XElement? container, List<PageBreak> output, WarningSink warnings)
+    {
+        if (container is null) return;
+        foreach (var brk in container.Elements(X + "brk"))
+        {
+            int id = (int)AttrDouble(brk, "id", -1);
+            int max = (int)AttrDouble(brk, "max", id);
+            if (id < 1 || id > MaxRow || id > MaxCol)
+            {
+                warnings.Add($"分页符 id={id} 无效，已忽略。");
+                continue;
+            }
+            output.Add(new PageBreak(id, max, Attr(brk, "man") is "1" or "true"));
+        }
+    }
+
+    private static void ParsePrintTitles(string raw, SheetModel sheet, WarningSink warnings)
+    {
+        // 形如 Sheet1!$1:$1,Sheet1!$A:$B；多个区域取首个行/列标题范围
+        foreach (string part in raw.Split(','))
+        {
+            string token = part.Trim();
+            int bang = token.LastIndexOf('!');
+            if (bang >= 0) token = token[(bang + 1)..];
+            string[] ends = token.Replace("$", string.Empty).Split(':');
+            if (ends.Length != 2) continue;
+            if (int.TryParse(ends[0], NumberStyles.None, Inv, out int r1) &&
+                int.TryParse(ends[1], NumberStyles.None, Inv, out int r2) &&
+                r1 >= 1 && r1 <= MaxRow && r2 >= 1 && r2 <= MaxRow)
+            {
+                if (r1 > r2) (r1, r2) = (r2, r1);
+                sheet.PrintTitleRows ??= (r1, r2);
+                continue;
+            }
+            if (TryParseColumnRef(ends[0], out int c1) && TryParseColumnRef(ends[1], out int c2))
+            {
+                if (c1 > c2) (c1, c2) = (c2, c1);
+                sheet.PrintTitleCols ??= (c1, c2);
+                continue;
+            }
+            if (TryParseCellRef(ends[0], out int cr1, out int cc1) &&
+                TryParseCellRef(ends[1], out int cr2, out int cc2))
+            {
+                if (cr1 > cr2) (cr1, cr2) = (cr2, cr1);
+                if (cc1 > cc2) (cc1, cc2) = (cc2, cc1);
+                sheet.PrintTitleRows ??= (cr1, cr2);
+                sheet.PrintTitleCols ??= (cc1, cc2);
+            }
+        }
+        if (sheet.PrintTitleRows is null && sheet.PrintTitleCols is null)
+            warnings.Add($"打印标题 {raw} 无法解析，已忽略。");
+    }
+
+    private static bool TryParseColumnRef(string text, out int col)
+    {
+        col = 0;
+        if (text.Length == 0 || text.Length > 3) return false;
+        foreach (char c in text)
+        {
+            if (!char.IsAsciiLetterUpper(c)) return false;
+            col = col * 26 + (c - 'A' + 1);
+            if (col > MaxCol) return false;
+        }
+        return col >= 1;
     }
 
     private static (double, double) WarnPaperSize(int paperSize, WarningSink warnings)

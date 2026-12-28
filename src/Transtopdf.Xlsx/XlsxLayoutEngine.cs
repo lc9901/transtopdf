@@ -6,7 +6,7 @@ namespace Transtopdf.Xlsx;
 
 /// <summary>
 /// XLSX 布局引擎：唯一几何来源。内部用「距打印区域左上角的 y（向下）」累计网格坐标，
-/// 输出 DrawCommand 时转换为 PDF 左下角原点、Y 轴向上。3.1 范围见 doc/05 §5。
+/// 输出 DrawCommand 时转换为 PDF 左下角原点、Y 轴向上。3.1/3.2 范围见 doc/05 §5。
 /// </summary>
 internal sealed class XlsxLayoutEngine
 {
@@ -15,17 +15,22 @@ internal sealed class XlsxLayoutEngine
     private const double BaselineFactor = 0.9;
     private const double GridLineWidth = 0.5;
     private const double CellPaddingPt = 2.0;
+    private const double IndentPt = 3.0;
+    private const double HeaderFooterFontSize = 8.0;
     private const int MaxRowsPerSheet = 200_000;
     private const int MaxPagesPerSheet = 500;
     private const int MaxCommandsPerPage = 200_000;
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
     private static readonly PdfColor GridLineColor = new(215, 215, 215);
+    private static readonly PdfColor HeadingColor = new(110, 110, 110);
 
     private readonly WorkbookModel _model;
     private readonly FontResolver _fonts;
     private readonly WarningSink _warnings;
     private readonly Dictionary<(string? Family, bool Bold, bool Italic, bool EastAsian), FontSource> _fontCache = new();
     private readonly Dictionary<string, bool> _cjkSupport = new(StringComparer.OrdinalIgnoreCase);
+
+    private sealed record PageEntry(PdfPage Page, SheetModel Sheet, int PageNoInSheet);
 
     public XlsxLayoutEngine(WorkbookModel model, FontResolver fonts, WarningSink warnings)
     {
@@ -36,20 +41,33 @@ internal sealed class XlsxLayoutEngine
 
     public IReadOnlyList<PdfPage> Layout()
     {
-        var pages = new List<PdfPage>();
+        var entries = new List<PageEntry>();
         foreach (var sheet in _model.Sheets)
         {
-            int before = pages.Count;
-            LayoutSheet(sheet, pages, before);
-            if (pages.Count == before)
-                pages.Add(new PdfPage(sheet.PageSetup.PaperWidth, sheet.PageSetup.PaperHeight, Array.Empty<DrawCommand>()));
+            int before = entries.Count;
+            LayoutSheet(sheet, entries, before);
+            if (entries.Count == before)
+                entries.Add(new PageEntry(
+                    new PdfPage(sheet.PageSetup.PaperWidth, sheet.PageSetup.PaperHeight, Array.Empty<DrawCommand>()),
+                    sheet, 1));
         }
-        return pages;
+
+        // 页眉页脚需要全局页码/总页数，在所有工作表分页完成后统一绘制
+        var result = new List<PdfPage>(entries.Count);
+        for (int i = 0; i < entries.Count; i++)
+        {
+            var entry = entries[i];
+            var commands = new List<DrawCommand>();
+            DrawHeaderFooter(commands, entry.Sheet, i + 1, entries.Count);
+            commands.AddRange(entry.Page.Commands);
+            result.Add(entry.Page with { Commands = commands });
+        }
+        return result;
     }
 
     // ---------------- 网格与分页 ----------------
 
-    private void LayoutSheet(SheetModel sheet, List<PdfPage> pages, int before)
+    private void LayoutSheet(SheetModel sheet, List<PageEntry> pages, int before)
     {
         var page = sheet.PageSetup;
         int r1 = 1, c1 = 1, r2 = sheet.MaxRow, c2 = sheet.MaxCol;
@@ -63,6 +81,17 @@ internal sealed class XlsxLayoutEngine
             {
                 _warnings.Add($"打印区域 {sheet.PrintArea} 无效，已按已用单元格范围导出。");
             }
+        }
+        // 打印标题行/列可位于打印区域之外，扩展范围以纳入每页重复内容
+        if (sheet.PrintTitleRows is { } tr)
+        {
+            r1 = Math.Min(r1, tr.FirstRow);
+            r2 = Math.Max(r2, tr.LastRow);
+        }
+        if (sheet.PrintTitleCols is { } tc)
+        {
+            c1 = Math.Min(c1, tc.FirstCol);
+            c2 = Math.Max(c2, tc.LastCol);
         }
         if (r2 - r1 + 1 > MaxRowsPerSheet)
         {
@@ -117,8 +146,42 @@ internal sealed class XlsxLayoutEngine
             scale = Math.Clamp(fit, 0.1, 4.0);
         }
 
-        var colGroups = SplitGroups(colX, colWidth, usableW / scale);
-        var rowGroups = SplitGroups(rowY, rowHeight, usableH / scale);
+        int titleRowStart = -1, titleRowEnd = -1, titleColStart = -1, titleColEnd = -1;
+        if (sheet.PrintTitleRows is { } titleRows)
+        {
+            titleRowStart = Math.Max(0, titleRows.FirstRow - r1);
+            titleRowEnd = Math.Min(rowCount - 1, titleRows.LastRow - r1);
+        }
+        if (sheet.PrintTitleCols is { } titleCols)
+        {
+            titleColStart = Math.Max(0, titleCols.FirstCol - c1);
+            titleColEnd = Math.Min(colCount - 1, titleCols.LastCol - c1);
+        }
+        bool hasTitleRows = titleRowStart >= 0 && titleRowEnd >= titleRowStart;
+        bool hasTitleCols = titleColStart >= 0 && titleColEnd >= titleColStart;
+
+        var forcedRowBreaks = CollectBreaks(page.RowBreaks, r1, rowCount);
+        var forcedColBreaks = CollectBreaks(page.ColBreaks, c1, colCount);
+
+        // 打印标题仅支持打印区域起始位置（首行/首列），其余位置告警忽略
+        if (hasTitleRows && titleRowStart != 0)
+        {
+            _warnings.Add("打印标题行不在打印区域起始位置，已忽略。");
+            hasTitleRows = false;
+        }
+        if (hasTitleCols && titleColStart != 0)
+        {
+            _warnings.Add("打印标题列不在打印区域起始位置，已忽略。");
+            hasTitleCols = false;
+        }
+
+        double titleW = hasTitleCols ? (colX[titleColEnd + 1] - colX[titleColStart]) : 0;
+        double titleH = hasTitleRows ? (rowY[titleRowEnd + 1] - rowY[titleRowStart]) : 0;
+        double bodyLimitW = usableW / scale - titleW;
+        double bodyLimitH = usableH / scale - titleH;
+
+        var colGroups = SplitGroups(colX, colWidth, hasTitleCols ? titleColEnd + 1 : 0, colCount, bodyLimitW, forcedColBreaks);
+        var rowGroups = SplitGroups(rowY, rowHeight, hasTitleRows ? titleRowEnd + 1 : 0, rowCount, bodyLimitH, forcedRowBreaks);
         var merges = BuildMergeMap(sheet, r1, c1, r2, c2);
 
         IEnumerable<((int Start, int End) Col, (int Start, int End) Row)> order = page.PageOrderDownThenOver
@@ -134,9 +197,24 @@ internal sealed class XlsxLayoutEngine
             }
             var commands = new List<DrawCommand>();
             DrawPage(sheet, commands, page, r1, c1, colX, rowY, colWidth, rowHeight,
-                colGroup, rowGroup, scale, merges, _model.Styles);
-            pages.Add(new PdfPage(page.PaperWidth, page.PaperHeight, commands));
+                colGroup, rowGroup, scale, usableW, usableH,
+                hasTitleRows, (titleRowStart, titleRowEnd + 1),
+                hasTitleCols, (titleColStart, titleColEnd + 1),
+                merges, _model.Styles);
+            pages.Add(new PageEntry(new PdfPage(page.PaperWidth, page.PaperHeight, commands),
+                sheet, pages.Count - before + 1));
         }
+    }
+
+    private static HashSet<int> CollectBreaks(List<PageBreak> breaks, int start, int count)
+    {
+        var result = new HashSet<int>();
+        foreach (var brk in breaks)
+        {
+            int boundary = brk.Id - start + 1;
+            if (boundary > 0 && boundary < count) result.Add(boundary);
+        }
+        return result;
     }
 
     private static double[] Cumulative(double[] sizes)
@@ -146,22 +224,31 @@ internal sealed class XlsxLayoutEngine
         return result;
     }
 
-    private static List<(int Start, int End)> SplitGroups(double[] starts, double[] sizes, double limit)
+    private static List<(int Start, int End)> SplitGroups(double[] starts, double[] sizes,
+        int from, int to, double limit, HashSet<int> forced)
     {
         limit = Math.Max(1, limit);
         var groups = new List<(int, int)>();
-        int start = 0;
-        double groupStart = starts[0];
-        for (int i = 0; i < sizes.Length; i++)
+        if (from >= to) return groups;
+        int rangeStart = from;
+        double groupStart = starts[from];
+        for (int i = from; i < to; i++)
         {
-            if (starts[i + 1] - groupStart > limit && i > start)
+            bool forcedBreak = i + 1 < to && forced.Contains(i + 1);
+            if (forcedBreak)
             {
-                groups.Add((start, i));
-                start = i;
-                groupStart = starts[i];
+                groups.Add((rangeStart, i + 1));
+                rangeStart = i + 1;
+                groupStart = starts[rangeStart];
+            }
+            else if (starts[i + 1] - groupStart > limit && i > rangeStart)
+            {
+                groups.Add((rangeStart, i));
+                rangeStart = i;
+                groupStart = starts[rangeStart];
             }
         }
-        groups.Add((start, sizes.Length));
+        groups.Add((rangeStart, to));
         return groups;
     }
 
@@ -185,40 +272,75 @@ internal sealed class XlsxLayoutEngine
     private void DrawPage(SheetModel sheet, List<DrawCommand> commands, PageSetupModel page,
         int r1, int c1, double[] colX, double[] rowY, double[] colWidth, double[] rowHeight,
         (int Start, int End) colGroup, (int Start, int End) rowGroup, double scale,
+        double usableW, double usableH,
+        bool hasTitleRows, (int Start, int End) titleRows,
+        bool hasTitleCols, (int Start, int End) titleCols,
         Dictionary<(int Row, int Col), MergedRange> merges, StyleTable styles)
     {
-        double originX = colX[colGroup.Start];
-        double originY = rowY[rowGroup.Start];
-        double paperH = page.PaperHeight;
+        double titleW = hasTitleCols ? (colX[titleCols.End] - colX[titleCols.Start]) * scale : 0;
+        double titleH = hasTitleRows ? (rowY[titleRows.End] - rowY[titleRows.Start]) * scale : 0;
+        double bodyW = (colX[colGroup.End] - colX[colGroup.Start]) * scale;
+        double bodyH = (rowY[rowGroup.End] - rowY[rowGroup.Start]) * scale;
+        double totalW = titleW + bodyW;
+        double totalH = titleH + bodyH;
+        double offsetX = page.HorizontalCentered ? Math.Max(0, (usableW - totalW) / 2) : 0;
+        double offsetY = page.VerticalCentered ? Math.Max(0, (usableH - totalH) / 2) : 0;
+        double contentLeft = page.LeftMargin + offsetX;
+        double contentTop = page.PaperHeight - page.TopMargin - offsetY;
 
-        double PdfX(double absX) => page.LeftMargin + (absX - originX) * scale;
-        double PdfY(double absY) => paperH - page.TopMargin - (absY - originY) * scale;
+        // 每页由四块拼成：左上角标题交点、顶部标题行、左侧标题列、正文区
+        if (hasTitleRows && hasTitleCols)
+            DrawBlock(commands, sheet, styles, page, r1, c1, colX, rowY, colWidth, rowHeight,
+                titleRows, titleCols, scale, contentLeft, contentTop, 0, 0, merges);
+        if (hasTitleRows)
+            DrawBlock(commands, sheet, styles, page, r1, c1, colX, rowY, colWidth, rowHeight,
+                titleRows, colGroup, scale, contentLeft, contentTop, titleW, 0, merges);
+        if (hasTitleCols)
+            DrawBlock(commands, sheet, styles, page, r1, c1, colX, rowY, colWidth, rowHeight,
+                rowGroup, titleCols, scale, contentLeft, contentTop, 0, titleH, merges);
+        DrawBlock(commands, sheet, styles, page, r1, c1, colX, rowY, colWidth, rowHeight,
+            rowGroup, colGroup, scale, contentLeft, contentTop, titleW, titleH, merges);
+    }
 
-        double leftEdge = PdfX(colX[colGroup.Start]);
-        double rightEdge = PdfX(colX[colGroup.End]);
-        double topEdge = PdfY(rowY[rowGroup.Start]);
-        double bottomEdge = PdfY(rowY[rowGroup.End]);
+    private void DrawBlock(List<DrawCommand> commands, SheetModel sheet, StyleTable styles, PageSetupModel page,
+        int r1, int c1, double[] colX, double[] rowY, double[] colWidth, double[] rowHeight,
+        (int Start, int End) rowBlock, (int Start, int End) colBlock, double scale,
+        double contentLeft, double contentTop, double offsetX, double offsetY,
+        Dictionary<(int Row, int Col), MergedRange> merges)
+    {
+        if (rowBlock.End <= rowBlock.Start || colBlock.End <= colBlock.Start) return;
+        double bandOriginX = colX[colBlock.Start];
+        double bandOriginY = rowY[rowBlock.Start];
+        double PdfX(double absX) => contentLeft + offsetX + (absX - bandOriginX) * scale;
+        double PdfY(double absY) => contentTop - offsetY - (absY - bandOriginY) * scale;
+
+        double leftEdge = PdfX(colX[colBlock.Start]);
+        double rightEdge = PdfX(colX[colBlock.End]);
+        double topEdge = PdfY(rowY[rowBlock.Start]);
+        double bottomEdge = PdfY(rowY[rowBlock.End]);
 
         if (page.GridLines)
         {
-            for (int ci = colGroup.Start; ci < colGroup.End; ci++)
+            for (int ci = colBlock.Start; ci < colBlock.End; ci++)
             {
                 if (colWidth[ci] <= 0.01) continue;
                 double x = PdfX(colX[ci + 1]);
                 commands.Add(new DrawLineCommand(x, bottomEdge, x, topEdge, GridLineColor, GridLineWidth));
             }
-            for (int ri = rowGroup.Start; ri < rowGroup.End; ri++)
+            for (int ri = rowBlock.Start; ri < rowBlock.End; ri++)
             {
                 if (rowHeight[ri] <= 0.01) continue;
                 double y = PdfY(rowY[ri + 1]);
                 commands.Add(new DrawLineCommand(leftEdge, y, rightEdge, y, GridLineColor, GridLineWidth));
             }
         }
+        if (page.Headings) DrawHeadings(commands, page, r1, c1, colX, rowY, colWidth, rowHeight,
+            colBlock, rowBlock, PdfX, PdfY);
 
-        for (int ri = rowGroup.Start; ri < rowGroup.End; ri++)
+        for (int ri = rowBlock.Start; ri < rowBlock.End; ri++)
         {
             int row = r1 + ri;
-            for (int ci = colGroup.Start; ci < colGroup.End; ci++)
+            for (int ci = colBlock.Start; ci < colBlock.End; ci++)
             {
                 int col = c1 + ci;
                 if (commands.Count > MaxCommandsPerPage)
@@ -227,8 +349,8 @@ internal sealed class XlsxLayoutEngine
                 if (merges.TryGetValue((row, col), out var merge))
                 {
                     if (merge.FirstRow != row || merge.FirstCol != col) continue;
-                    int endRi = Math.Min(merge.LastRow - r1, rowGroup.End - 1);
-                    int endCi = Math.Min(merge.LastCol - c1, colGroup.End - 1);
+                    int endRi = Math.Min(merge.LastRow - r1, rowBlock.End - 1);
+                    int endCi = Math.Min(merge.LastCol - c1, colBlock.End - 1);
                     double x = PdfX(colX[ci]);
                     double y = PdfY(rowY[ri]);
                     double w = (colX[endCi + 1] - colX[ci]) * scale;
@@ -250,6 +372,44 @@ internal sealed class XlsxLayoutEngine
                     GetStyle(sheet, styles, row, col), cx, cy, cw, ch, scale);
             }
         }
+    }
+
+    private void DrawHeadings(List<DrawCommand> commands, PageSetupModel page,
+        int r1, int c1, double[] colX, double[] rowY, double[] colWidth, double[] rowHeight,
+        (int Start, int End) colBlock, (int Start, int End) rowBlock,
+        Func<double, double> pdfX, Func<double, double> pdfY)
+    {
+        var headingFont = new FontStyle("Arial", 8);
+        double headerBaseline = page.PaperHeight - page.TopMargin + Math.Min(12, page.TopMargin * 0.45);
+        for (int ci = colBlock.Start; ci < colBlock.End; ci++)
+        {
+            if (colWidth[ci] <= 0.01) continue;
+            double xLeft = pdfX(colX[ci]);
+            double xRight = pdfX(colX[ci + 1]);
+            string label = ColNumberToLetters(c1 + ci);
+            DrawLabel(commands, label, (xLeft + xRight) / 2, headerBaseline, headingFont, HeadingColor, "center");
+        }
+        double rowNumberX = Math.Max(4, page.LeftMargin - 12);
+        for (int ri = rowBlock.Start; ri < rowBlock.End; ri++)
+        {
+            if (rowHeight[ri] <= 0.01) continue;
+            double yTop = pdfY(rowY[ri]);
+            double yBottom = pdfY(rowY[ri + 1]);
+            DrawLabel(commands, (r1 + ri).ToString(Inv), rowNumberX, (yTop + yBottom) / 2 + 3,
+                headingFont, HeadingColor, "right");
+        }
+    }
+
+    private static string ColNumberToLetters(int col)
+    {
+        var sb = new StringBuilder();
+        while (col > 0)
+        {
+            col--;
+            sb.Insert(0, (char)('A' + col % 26));
+            col /= 26;
+        }
+        return sb.ToString();
     }
 
     private static CellStyleModel GetStyle(SheetModel sheet, StyleTable styles, int row, int col)
@@ -293,14 +453,44 @@ internal sealed class XlsxLayoutEngine
         double left, double top, double width, double height, double scale)
     {
         var font = style.Font;
-        double fontSize = Math.Max(1, font.Size * scale);
-        double lineHeight = font.Size * LineHeightFactor;
-        double maxWidth = style.Alignment.WrapText ? width / scale : double.MaxValue;
-        var lines = LayoutLines(text, font, maxWidth);
+        var align = style.Alignment;
+        double indent = Math.Max(0, align.Indent) * IndentPt;
+        left += indent * scale;
+        width = Math.Max(1, width - indent * scale);
+
+        int rotation = align.TextRotation == 255 ? 90 : align.TextRotation;
+        if (rotation is 90 or -90)
+        {
+            DrawVerticalText(commands, text, style, left, top, width, height, scale, rotation);
+            return;
+        }
+        if (rotation != 0)
+            _warnings.Add($"单元格文本旋转 {rotation}° 暂不支持，按 0° 绘制。");
+
+        double availableWidth = width / scale;
+        // 列宽不足以显示数字时显示 ###（Excel 行为）
+        if (isNumber && !align.WrapText)
+        {
+            double naturalWidth = MeasureSingleLine(text, font);
+            if (naturalWidth > availableWidth)
+                text = "###";
+        }
+        // shrinkToFit：逐步缩小字号直到单行适配
+        double effectiveSize = font.Size;
+        if (align.ShrinkToFit && !align.WrapText)
+        {
+            while (effectiveSize > 5 && MeasureSingleLine(text, font with { Size = effectiveSize }) > availableWidth)
+                effectiveSize -= 0.5;
+        }
+        var effectiveFont = font with { Size = effectiveSize };
+        double fontSize = Math.Max(1, effectiveSize * scale);
+        double lineHeight = effectiveSize * LineHeightFactor;
+        double maxWidth = align.WrapText ? availableWidth : double.MaxValue;
+        var lines = LayoutLines(text, effectiveFont, maxWidth);
         if (lines.Count == 0) return;
 
         double totalHeight = lines.Count * lineHeight;
-        double verticalOffset = style.Alignment.Vertical switch
+        double verticalOffset = align.Vertical switch
         {
             "top" => 0,
             "center" => Math.Max(0, (height / scale - totalHeight) / 2),
@@ -314,8 +504,8 @@ internal sealed class XlsxLayoutEngine
         {
             var line = lines[li];
             double lineWidth = line.Sum(p => p.Width);
-            double x = left + HorizontalOffset(style.Alignment.Horizontal, isNumber, width / scale, lineWidth) * scale;
-            double baselineTopDown = (verticalOffset + li * lineHeight + font.Size * BaselineFactor) * scale;
+            double x = left + HorizontalOffset(align.Horizontal, isNumber, width / scale, lineWidth) * scale;
+            double baselineTopDown = (verticalOffset + li * lineHeight + effectiveSize * BaselineFactor) * scale;
             double baselineY = top - baselineTopDown;
             if (baselineTopDown > height - fontSize * 0.15)
             {
@@ -370,6 +560,32 @@ internal sealed class XlsxLayoutEngine
             Flush();
         }
     }
+
+    /// <summary>90°/-90° 竖排近似：逐字堆叠（Core IR 无旋转矩阵，不扩展公共指令）。</summary>
+    private void DrawVerticalText(List<DrawCommand> commands, string text, CellStyleModel style,
+        double left, double top, double width, double height, double scale, int rotation)
+    {
+        _warnings.Add("单元格 90°/-90° 文本旋转按逐字竖排近似。");
+        var font = style.Font;
+        double fontSize = Math.Max(1, font.Size * scale);
+        double advance = Math.Max(1, font.Size * 1.05 * scale);
+        PdfColor color = font.Color ?? PdfColor.Black;
+        double x = left + (width - fontSize) / 2;
+        double baseline = rotation == 90 ? top - fontSize * 0.9 : top - height + fontSize * 0.1;
+        int count = 0;
+        foreach (char c in text)
+        {
+            double y = baseline + (rotation == 90 ? -advance * count : advance * count);
+            if (y < top - height || y > top + fontSize * 0.2) break;
+            FontSource source = ResolveFont(font, IsEastAsian(c));
+            var glyphs = _fonts.Shape(c.ToString(), source);
+            commands.Add(new DrawTextCommand(x, y, c.ToString(), glyphs, source, fontSize, color));
+            count++;
+        }
+    }
+
+    private double MeasureSingleLine(string text, FontStyle font)
+        => ShapePieces(text, font).Sum(p => p.Width);
 
     private static double HorizontalOffset(string? horizontal, bool isNumber, double cellWidth, double lineWidth)
     {
@@ -432,6 +648,40 @@ internal sealed class XlsxLayoutEngine
             }
         }
         return result;
+    }
+
+    private void DrawLabel(List<DrawCommand> commands, string text, double x, double baselineY,
+        FontStyle style, PdfColor color, string align)
+    {
+        var pieces = ShapePieces(text, style);
+        double width = pieces.Sum(p => p.Width);
+        double cursorX = align == "center" ? x - width / 2 : align == "right" ? x - width : x;
+        var runText = new StringBuilder();
+        var runGlyphs = new List<ShapedGlyph>();
+        FontSource? runFont = null;
+        double runWidth = 0;
+
+        void Flush()
+        {
+            if (runFont is not null && runGlyphs.Count > 0)
+                commands.Add(new DrawTextCommand(cursorX, baselineY, runText.ToString(),
+                    runGlyphs.ToArray(), runFont, style.Size, color));
+            cursorX += runWidth;
+            runText.Clear();
+            runGlyphs.Clear();
+            runFont = null;
+            runWidth = 0;
+        }
+
+        foreach (var piece in pieces)
+        {
+            if (runFont is not null && runFont.Key != piece.Font.Key) Flush();
+            runFont = piece.Font;
+            runText.Append(piece.Text);
+            runGlyphs.AddRange(piece.Glyphs);
+            runWidth += piece.Width;
+        }
+        Flush();
     }
 
     private FontSource ResolveFont(FontStyle style, bool eastAsian)
@@ -500,96 +750,98 @@ internal sealed class XlsxLayoutEngine
     private sealed record Piece(string Text, IReadOnlyList<ShapedGlyph> Glyphs, FontSource Font,
         double Width, bool IsSpace);
 
-    // ---------------- 基础数字格式（3.1：General / 整数 / 小数 / 千分位 / 百分比） ----------------
-
     private string FormatCellText(CellModel? cell, CellStyleModel style)
     {
         if (cell is null || cell.Text.Length == 0) return string.Empty;
         if (!cell.IsNumber) return cell.Text;
-        return FormatNumber(cell.NumberValue, style);
+        return NumberFormatter.Format(cell.NumberValue, style, _model.Date1904, _warnings);
     }
 
-    private string FormatNumber(double value, CellStyleModel style)
-    {
-        int id = style.NumFmtId;
-        string? code = style.NumFmtCode;
-        string effective = code ?? BuiltInFormat(id);
-        if (id is 0 or 49 || string.IsNullOrWhiteSpace(effective) || effective is "General" or "@")
-            return GeneralNumber(value);
+    // ---------------- 页眉页脚 ----------------
 
-        if (TryFormatSimple(value, effective, out string formatted)) return formatted;
-        _warnings.Add($"数字格式 {code ?? id.ToString(Inv)} 暂不支持，已按 General 显示。");
-        return GeneralNumber(value);
+    private void DrawHeaderFooter(List<DrawCommand> commands, SheetModel sheet,
+        int pageNumber, int totalPages)
+    {
+        var page = sheet.PageSetup;
+        var hf = page.HeaderFooter;
+        string? header = hf.HeaderFor(pageNumber);
+        string? footer = hf.FooterFor(pageNumber);
+        var font = new FontStyle("Arial", HeaderFooterFontSize);
+        PdfColor color = new(100, 100, 100);
+        double usableW = Math.Max(10, page.PaperWidth - page.LeftMargin - page.RightMargin);
+        double leftX = page.LeftMargin;
+        double centerX = leftX + usableW / 2;
+        double rightX = page.PaperWidth - page.RightMargin;
+        double headerY = page.PaperHeight - Math.Max(6, page.HeaderMargin) + 2.5;
+        double footerY = Math.Max(6, page.FooterMargin) - 2.5;
+
+        if (!string.IsNullOrEmpty(header))
+            DrawHeaderFooterSections(commands, header!, sheet.Name, pageNumber, totalPages,
+                leftX, centerX, rightX, headerY, font, color);
+        if (!string.IsNullOrEmpty(footer))
+            DrawHeaderFooterSections(commands, footer!, sheet.Name, pageNumber, totalPages,
+                leftX, centerX, rightX, footerY, font, color);
     }
 
-    private static string BuiltInFormat(int id) => id switch
+    private void DrawHeaderFooterSections(List<DrawCommand> commands, string raw, string sheetName,
+        int pageNumber, int totalPages, double leftX, double centerX, double rightX, double baselineY,
+        FontStyle font, PdfColor color)
     {
-        1 => "0",
-        2 => "0.00",
-        3 => "#,##0",
-        4 => "#,##0.00",
-        9 => "0%",
-        10 => "0.00%",
-        _ => string.Empty,
-    };
-
-    private static string GeneralNumber(double value)
-    {
-        if (Math.Abs(value) >= 1e15 || (value != 0 && Math.Abs(value) < 1e-9))
-            return value.ToString("G15", Inv);
-        if (Math.Abs(value - Math.Round(value)) < 1e-9)
-            return Math.Round(value).ToString(Inv);
-        return value.ToString("0.############", Inv);
-    }
-
-    private static bool TryFormatSimple(double value, string code, out string result)
-    {
-        result = string.Empty;
-        string section = code.Split(';')[0];
-        var sb = new StringBuilder();
-        for (int i = 0; i < section.Length; i++)
+        var sections = new Dictionary<char, StringBuilder> { ['L'] = new(), ['C'] = new(), ['R'] = new() };
+        char current = 'C';
+        bool hasMarkers = false;
+        for (int i = 0; i < raw.Length; i++)
         {
-            char c = section[i];
-            if (c == '"')
+            if (raw[i] == '&' && i + 1 < raw.Length)
             {
-                i++;
-                while (i < section.Length && section[i] != '"') i++;
+                char code = raw[++i];
+                if (code is 'L' or 'C' or 'R')
+                {
+                    current = code;
+                    hasMarkers = true;
+                    continue;
+                }
+                switch (code)
+                {
+                    case 'P': sections[current].Append(pageNumber.ToString(Inv)); break;
+                    case 'N': sections[current].Append(totalPages.ToString(Inv)); break;
+                    case 'D': sections[current].Append(DateTime.Today.ToString("yyyy-MM-dd", Inv)); break;
+                    case 'T': sections[current].Append(DateTime.Now.ToString("HH:mm", Inv)); break;
+                    case 'A': sections[current].Append(sheetName); break;
+                    case 'F': sections[current].Append("工作簿"); break;
+                    case '&': sections[current].Append('&'); break;
+                    default: sections[current].Append(code); break;
+                }
                 continue;
             }
-            if (c == '\\' || c == '_' || c == '*')
-            {
-                i++;
-                continue;
-            }
-            if (c == '[')
-            {
-                int close = section.IndexOf(']', i);
-                if (close < 0) return false;
-                string tag = section[(i + 1)..close];
-                if (tag.Length > 0 && !char.IsLetter(tag[0])) return false; // 条件格式段
-                i = close;
-                continue;
-            }
-            sb.Append(c);
+            sections[current].Append(raw[i]);
         }
-        string cleaned = sb.ToString();
-        if (cleaned.IndexOfAny(new[] { 'y', 'Y', 'm', 'M', 'd', 'D', 'h', 'H', 's', 'S', 'E', 'e' }) >= 0)
-            return false;
-        int placeholders = cleaned.Count(ch => ch is '0' or '#' or '?');
-        if (placeholders == 0) return false;
-
-        int percentCount = cleaned.Count(ch => ch == '%');
-        if (percentCount > 1) return false;
-        bool thousands = cleaned.Contains(',', StringComparison.Ordinal);
-        string numeric = cleaned.Replace(",", string.Empty).Replace("%", string.Empty);
-        int dot = numeric.IndexOf('.');
-        int decimals = dot < 0 ? 0 : numeric[(dot + 1)..].Count(ch => ch is '0' or '#' or '?');
-        if (decimals > 10) return false;
-
-        double scaled = percentCount == 1 ? value * 100 : value;
-        string spec = (thousands ? "N" : "F") + decimals.ToString(Inv);
-        result = scaled.ToString(spec, Inv) + (percentCount == 1 ? "%" : string.Empty);
-        return true;
+        if (!hasMarkers)
+        {
+            sections['C'].Clear();
+            for (int i = 0; i < raw.Length; i++)
+            {
+                if (raw[i] == '&' && i + 1 < raw.Length)
+                {
+                    char code = raw[++i];
+                    switch (code)
+                    {
+                        case 'P': sections['C'].Append(pageNumber.ToString(Inv)); break;
+                        case 'N': sections['C'].Append(totalPages.ToString(Inv)); break;
+                        case 'D': sections['C'].Append(DateTime.Today.ToString("yyyy-MM-dd", Inv)); break;
+                        case 'T': sections['C'].Append(DateTime.Now.ToString("HH:mm", Inv)); break;
+                        case 'A': sections['C'].Append(sheetName); break;
+                        case 'F': sections['C'].Append("工作簿"); break;
+                        case '&': sections['C'].Append('&'); break;
+                        default: sections['C'].Append(code); break;
+                    }
+                }
+                else sections['C'].Append(raw[i]);
+            }
+        }
+        if (sections['L'].Length > 0) DrawLabel(commands, sections['L'].ToString(), leftX, baselineY, font, color, "left");
+        if (sections['C'].Length > 0) DrawLabel(commands, sections['C'].ToString(), centerX, baselineY, font, color, "center");
+        if (sections['R'].Length > 0) DrawLabel(commands, sections['R'].ToString(), rightX, baselineY, font, color, "right");
     }
 
     // ---------------- 打印区域 ----------------
@@ -597,8 +849,7 @@ internal sealed class XlsxLayoutEngine
     private static bool TryParsePrintArea(string raw, out int r1, out int r2, out int c1, out int c2)
     {
         r1 = r2 = c1 = c2 = 0;
-        string[] parts = raw.Split(',');
-        string first = parts[0].Trim();
+        string first = raw.Split(',')[0].Trim();
         int bang = first.LastIndexOf('!');
         if (bang >= 0) first = first[(bang + 1)..];
         string[] ends = first.Replace("$", string.Empty).Split(':');

@@ -343,11 +343,13 @@ public sealed class XlsxConverterTests
                 "<xf numFmtId=\"3\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/>",
                 "<xf numFmtId=\"4\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/>",
                 "<xf numFmtId=\"9\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/>"));
-        string sheetXml = SheetData(Row(1,
-            NumberCell("A1", "12345.6", 0),
-            NumberCell("B1", "12345.6", 1),
-            NumberCell("C1", "12345.6", 3),
-            NumberCell("D1", "0.25", 4)));
+        string sheetXml =
+            "<cols><col min=\"1\" max=\"4\" width=\"16\" customWidth=\"1\"/></cols>" +
+            SheetData(Row(1,
+                NumberCell("A1", "12345.6", 0),
+                NumberCell("B1", "12345.6", 1),
+                NumberCell("C1", "12345.6", 3),
+                NumberCell("D1", "0.25", 4)));
 
         using var xlsx = RawXlsx.Build(sheetXml, new RawXlsxOptions(StylesXml: styles));
         var (_, pages, _) = ParseAndLayout(xlsx);
@@ -356,6 +358,198 @@ public sealed class XlsxConverterTests
         Assert.Contains("12346", texts);
         Assert.Contains("12,345.60", texts);
         Assert.Contains("25%", texts);
+    }
+
+    [Fact]
+    public void NumberFormatter_DateTimeCurrencyScientificSectionsAnd1904()
+    {
+        var warnings = new WarningSink();
+        string Format(double v, int id = 0, string? code = null, bool date1904 = false)
+            => NumberFormatter.Format(v, new CellStyleModel { NumFmtId = id, NumFmtCode = code }, date1904, warnings);
+
+        Assert.Equal("2024-01-01", Format(45292, code: "yyyy-mm-dd"));
+        Assert.Equal("12:00 PM", Format(0.5, code: "h:mm AM/PM"));
+        Assert.Equal("12:00:00", Format(0.5, code: "h:mm:ss"));
+        Assert.Equal("2024-01-01 12:00", Format(45292.5, code: "yyyy-mm-dd hh:mm"));
+        Assert.Equal("1904-01-01", Format(0, code: "yyyy-mm-dd", date1904: true));
+        Assert.Equal("$1,235", Format(1234.5, id: 5));
+        Assert.Equal("($1,235)", Format(-1234.5, id: 5));
+        Assert.Equal("1.23E+04", Format(12345, id: 11));
+        Assert.Equal("(5.00)", Format(-5, code: "0.00;(0.00);\"-\";@"));
+        Assert.Equal("-", Format(0, code: "0.00;(0.00);\"-\";@"));
+        Assert.Equal("12.3%", Format(0.123, code: "0.0%"));
+        Assert.Equal("123", Format(123.4, code: "0"));
+        Assert.Empty(warnings.Items);
+    }
+
+    [Fact]
+    public void Layout_PrintTitles_RepeatHeaderRowAndColumnOnEveryPage()
+    {
+        var rows = new StringBuilder();
+        rows.Append(Row(1, TextCell("A1", "表头行"), TextCell("B1", "第二列")));
+        for (int r = 2; r <= 40; r++)
+            rows.Append(Row(r, TextCell($"A{r}", $"R{r}C1"), TextCell($"B{r}", $"R{r}C2")));
+        string sheetXml =
+            "<sheetFormatPr defaultColWidth=\"12\" defaultRowHeight=\"30\"/>" +
+            "<pageMargins left=\"0.3\" right=\"0.3\" top=\"0.3\" bottom=\"0.3\"/>" +
+            "<pageSetup paperSize=\"11\"/>" +
+            SheetData(rows.ToString());
+
+        using var xlsx = RawXlsx.Build(new[]
+        {
+            new RawXlsxSheet("Sheet1", sheetXml, PrintAreaRef: "Sheet1!$A$1:$B$40"),
+        }, new RawXlsxOptions(DefinedNamesXml:
+            "<definedName name=\"_xlnm.Print_Titles\" localSheetId=\"0\">Sheet1!$1:$1</definedName>"));
+
+        var (model, pages, _) = ParseAndLayout(xlsx);
+        Assert.Equal((1, 1), model.Sheets[0].PrintTitleRows);
+        Assert.True(pages.Count >= 2, $"应跨多页，实际 {pages.Count}");
+        foreach (var page in pages)
+            Assert.Contains(page.Commands.OfType<DrawTextCommand>(), t => t.Text == "表头行");
+        // 标题行在每页顶部重复，且正文不重复绘制 R1
+        var firstPageTexts = pages[0].Commands.OfType<DrawTextCommand>().Select(t => t.Text).ToList();
+        Assert.Single(firstPageTexts, t => t == "表头行");
+    }
+
+    [Fact]
+    public void Layout_PageBreaks_ForceBoundariesForRowsAndColumns()
+    {
+        string sheetXml =
+            "<sheetFormatPr defaultColWidth=\"12\" defaultRowHeight=\"30\"/>" +
+            "<pageMargins left=\"0.3\" right=\"0.3\" top=\"0.3\" bottom=\"0.3\"/>" +
+            "<pageSetup paperSize=\"9\"/>" +
+            SheetData(
+                Row(1, TextCell("A1", "R1"), TextCell("B1", "R1B")) +
+                Row(2, TextCell("A2", "R2"), TextCell("B2", "R2B")) +
+                Row(3, TextCell("A3", "R3"), TextCell("B3", "R3B")) +
+                Row(4, TextCell("A4", "R4"), TextCell("B4", "R4B"))) +
+            "<rowBreaks count=\"1\" manualBreakCount=\"1\"><brk id=\"2\" max=\"16383\" man=\"1\"/></rowBreaks>" +
+            "<colBreaks count=\"1\" manualBreakCount=\"1\"><brk id=\"1\" max=\"1048575\" man=\"1\"/></colBreaks>";
+
+        using var xlsx = RawXlsx.Build(sheetXml);
+        var (_, pages, _) = ParseAndLayout(xlsx);
+        Assert.Equal(4, pages.Count); // 2 行组 × 2 列组
+        List<string> Texts(int index) => pages[index].Commands.OfType<DrawTextCommand>().Select(t => t.Text).ToList();
+        var p0 = Texts(0);
+        var p1 = Texts(1);
+        var p2 = Texts(2);
+        Assert.Contains("R1", p0);
+        Assert.Contains("R2", p0);
+        Assert.DoesNotContain("R1B", p0);
+        Assert.DoesNotContain("R3", p0);
+        Assert.Contains("R3", p1);
+        Assert.DoesNotContain("R1B", p1);
+        Assert.Contains("R1B", p2);
+        Assert.DoesNotContain("R1", p2);
+    }
+
+    [Fact]
+    public void Layout_HeaderFooter_ResolvesPageNumberAndSheetName()
+    {
+        string sheetXml =
+            "<sheetFormatPr defaultColWidth=\"12\" defaultRowHeight=\"30\"/>" +
+            "<pageMargins left=\"0.5\" right=\"0.5\" top=\"0.75\" bottom=\"0.75\" header=\"0.3\" footer=\"0.3\"/>" +
+            "<pageSetup paperSize=\"9\"/>" +
+            SheetData(
+                Row(1, TextCell("A1", "一")) + Row(2, TextCell("A2", "二")) + Row(3, TextCell("A3", "三"))) +
+            "<headerFooter><oddHeader>&amp;L标题&amp;C第&amp;P页/共&amp;N页&amp;R&amp;A</oddHeader>" +
+            "<oddFooter>&amp;C页脚 &amp;&amp; 结束</oddFooter></headerFooter>" +
+            "<rowBreaks count=\"1\" manualBreakCount=\"1\"><brk id=\"2\" max=\"16383\" man=\"1\"/></rowBreaks>";
+
+        using var xlsx = RawXlsx.Build(new[] { new RawXlsxSheet("数据表", sheetXml) });
+        var (_, pages, _) = ParseAndLayout(xlsx);
+        Assert.Equal(2, pages.Count);
+
+        string header1 = string.Concat(pages[0].Commands.OfType<DrawTextCommand>()
+            .Where(t => t.BaselineY > 800).Select(t => t.Text));
+        Assert.Contains("标题", header1);
+        Assert.Contains("第1页/共2页", header1);
+        Assert.Contains("数据表", header1);
+        // 页脚中英混排按字体分段输出，拼接后校验文本与 && 转义
+        string footer1 = string.Concat(pages[0].Commands.OfType<DrawTextCommand>()
+            .Where(t => t.BaselineY < 100).Select(t => t.Text));
+        Assert.Equal("页脚 & 结束", footer1);
+
+        string header2 = string.Concat(pages[1].Commands.OfType<DrawTextCommand>()
+            .Where(t => t.BaselineY > 800).Select(t => t.Text));
+        Assert.Contains("第2页/共2页", header2);
+    }
+
+    [Fact]
+    public void Layout_PrintOptions_CentersContentAndDrawsHeadings()
+    {
+        string sheetXml =
+            "<sheetFormatPr defaultColWidth=\"8.43\" defaultRowHeight=\"15\"/>" +
+            "<pageMargins left=\"0.7\" right=\"0.7\" top=\"0.75\" bottom=\"0.75\"/>" +
+            "<pageSetup paperSize=\"9\"/>" +
+            "<printOptions horizontalCentered=\"1\" headings=\"1\"/>" +
+            SheetData(Row(1, TextCell("A1", "内容")), Row(2, TextCell("B2", "右上")));
+
+        using var xlsx = RawXlsx.Build(sheetXml);
+        var (_, pages, _) = ParseAndLayout(xlsx);
+        var page = pages[0];
+        double usableW = 595.28 - 0.7 * 72 * 2;
+        double totalW = 2 * 48;
+        double offset = (usableW - totalW) / 2;
+        var cell = Assert.Single(page.Commands.OfType<DrawTextCommand>(), t => t.Text == "内容");
+        Assert.Equal(0.7 * 72 + offset + 2, cell.X, 2);
+
+        var labels = page.Commands.OfType<DrawTextCommand>().Select(t => t.Text).ToList();
+        Assert.Contains("A", labels);
+        Assert.Contains("B", labels);
+        Assert.Contains("1", labels);
+        Assert.Contains("2", labels);
+    }
+
+    [Fact]
+    public void Layout_NarrowCell_ShowsHashesAndShrinkToFitReducesFont()
+    {
+        string styles = Styles(
+            DefaultFonts(),
+            DefaultFills(),
+            DefaultBorders(),
+            CellXfs(
+                "<xf numFmtId=\"4\" fontId=\"0\" fillId=\"0\" borderId=\"0\" applyAlignment=\"1\"><alignment horizontal=\"right\"/></xf>",
+                "<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" applyAlignment=\"1\"><alignment horizontal=\"left\" shrinkToFit=\"1\"/></xf>"));
+        string sheetXml =
+            "<cols><col min=\"1\" max=\"1\" width=\"6\" customWidth=\"1\"/></cols>" +
+            SheetData(
+                Row(1, NumberCell("A1", "123456789.12", 0)),
+                Row(2, TextCell("A2", "很长很长的收缩文本", 1)));
+
+        using var xlsx = RawXlsx.Build(sheetXml, new RawXlsxOptions(StylesXml: styles));
+        var (_, pages, _) = ParseAndLayout(xlsx);
+        var texts = pages[0].Commands.OfType<DrawTextCommand>().ToList();
+        Assert.Contains(texts, t => t.Text == "###");
+        var shrink = Assert.Single(texts, t => t.Text.Contains("很长"));
+        Assert.True(shrink.FontSize < 11, $"shrinkToFit 应缩小字号，实际 {shrink.FontSize}");
+    }
+
+    [Fact]
+    public void Layout_IndentAndVerticalRotation_AffectPositionAndLineStacking()
+    {
+        string styles = Styles(
+            DefaultFonts(),
+            DefaultFills(),
+            DefaultBorders(),
+            CellXfs(
+                "<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" applyAlignment=\"1\"><alignment horizontal=\"left\" indent=\"2\"/></xf>",
+                "<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" applyAlignment=\"1\"><alignment horizontal=\"left\" textRotation=\"255\"/></xf>"));
+        string sheetXml =
+            "<cols><col min=\"1\" max=\"2\" width=\"12\" customWidth=\"1\"/></cols>" +
+            "<sheetData><row r=\"1\" ht=\"60\">" +
+            TextCell("A1", "缩进", 0) + TextCell("B1", "竖排", 1) + "</row></sheetData>";
+
+        using var xlsx = RawXlsx.Build(sheetXml, new RawXlsxOptions(StylesXml: styles));
+        var (_, pages, warnings) = ParseAndLayout(xlsx);
+        var texts = pages[0].Commands.OfType<DrawTextCommand>().ToList();
+        var indent = Assert.Single(texts, t => t.Text == "缩进");
+        Assert.Equal(0.7 * 72 + 2 + 2 * 3, indent.X, 2);
+        var vertical = texts.Where(t => t.Text is "竖" or "排").OrderByDescending(t => t.BaselineY).ToList();
+        Assert.Equal(2, vertical.Count);
+        Assert.Equal(vertical[0].X, vertical[1].X, 2);
+        Assert.True(vertical[0].BaselineY > vertical[1].BaselineY + 8, "90° 竖排应自上而下堆叠。");
+        Assert.Contains(warnings.Items, w => w.Contains("竖排近似"));
     }
 
     [Fact]

@@ -50,7 +50,9 @@
 2. **`fitToWidth`/`fitToHeight` 要看 `fitToPage` 开关**：`sheetPr/pageSetUpPr@fitToPage="1"` 未开时，Excel 只用 `scale`；忽略这个开关会让“调整为 1 页宽”的表格被错误缩放。
 3. **共享字符串必须拼接富文本**：`x:si` 下可能是多个 `x:r/x:t` 片段（部分片段带 `xml:space="preserve"`），只读 `x:si/x:t` 会丢文字；同理 `inlineStr` 在 `x:is` 下。
 4. **样式表根元素是 `x:styleSheet`（大写 S）**，不是 `stylesheet`；写错会误判「缺少样式表」而丢失全部 `cellXfs`。
-5. **中英混排按字体 CJK 覆盖能力分段**：`x:font/x:name` 只有一个家族名，若请求字体对「中」返回 `.notdef`（GID 0），CJK 段回退 SimHei；字体切换处必须累加上一分段宽度再推进 `runX`，否则整段文字叠印在同一坐标。
+5. **中英混排按字体 CJK 覆盖能力分段**：`x:font/x:name` 只有一个家族名，若请求字体对「中」返回 `.notdef`（GID 0），CJK 段回退 SimHei；字体切换处必须累加上一分段宽度再推进 `runX`，否则整段文字叠印在同一坐标。页眉页脚（`DrawLabel`）同理按 `piece.Font.Key` 分段 Flush，逐段 `cursorX += runWidth`。
+6. **打印标题行/列与正文四块拼接**：每页由「左上角标题交点、顶部标题行、左侧标题列、正文区」四块按 `contentLeft/contentTop` 与 `titleW/titleH` 偏移各自 `DrawBlock`；标题必须在打印区域起始行/列，否则告警忽略；标题分组不得参与正文切组（`SplitGroups` 只切正文），否则会重复绘制标题并多出空白页。
+7. **`NumberFormatter` 判断顺序**：先看 `CellStyleModel.NumFmtCode` 是否为空，为空才用 `NumFmtId` 查内置表；否则带自定义码但 `numFmtId=0` 的单元格会被误判为 General。负值取四段式第 2 段、零取第 3 段；`Math.Round(..., AwayFromZero)` 才符合 Excel 的 1234.5→`$1,235`。
 
 ## 4. 安全与解析上限
 
@@ -63,7 +65,7 @@
 ## 5. 阶段分级（与 `doc/05` 第 5 节一致）
 
 - **3.1（已实现并验证）**：`workbook.xml`/`styles.xml`/`sharedStrings.xml`/`sheetN.xml` 基础解析；网格坐标、基础分页（`scale`、`fitToPage`/`fitToWidth`/`fitToHeight`、`pageOrder`、`printArea`、打印网格线）、文本与基本数字（General/整数/小数/千分位/百分比）、字体/填充/边框/对齐/换行、隐藏行列、合并单元格；`XlsxConverter` 门面；`RawXlsx` 构造器、`XlsxConverterTests` 12 项与 X1 视觉样本（`tests/baselines/X1-p1.png` 已人工核对）。
-- **3.2（剩余）**：完整 `numFmt` 数字格式（日期/时间/科学计数/货币/文本/四段式与内置 ID 全集）、`printTitles`、`rowBreaks`/`colBreaks`、页眉页脚代码、`printOptions` 的 `headings`/居中、文本溢出/`shrinkToFit`/`###`、缩进与旋转；X2 样本。
-- **3.3**：单元格图片三种锚点与裁剪、条件格式基础规则、富文本取纯文本、图表/形状占位告警；X1–Xn 视觉基线。
+- **3.2（已实现并验证）**：`NumberFormatter` 完整 `numFmt` 代码与内置 ID 0–49（日期/时间/科学计数/货币/文本/四段式/颜色段忽略）；`printTitles` 重复标题行列（仅起始行/列，否则告警忽略）；`rowBreaks`/`colBreaks` 手动分页；`headerFooter` 与 `&P`/`&N`/`&D`/`&T`/`&A`/`&&` 代码（`&F` 暂为占位「工作簿」）；`printOptions` 的 `headings`/水平垂直居中；`shrinkToFit`、数字不足 `###`、缩进、旋转 0/90/-90（90°/-90° 逐字竖排近似并告警）；X2 视觉样本（2 页基线已人工核对）。
+- **3.3（剩余）**：单元格图片三种锚点与裁剪、条件格式基础规则、富文本取纯文本、图表/形状占位告警；X1–Xn 视觉基线。
 - **二期/未来扩展**：图表绘制、数据透视表（取缓存值）、公式求值引擎、富文本逐段着色、条件格式全集、迷你图。
 - **不做**：宏、ActiveX、外部数据连接、公式重算。

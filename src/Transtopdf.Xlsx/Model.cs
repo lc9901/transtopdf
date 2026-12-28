@@ -25,6 +25,8 @@ internal sealed class SheetModel
     public List<MergedRange> Merges { get; } = new();
     public PageSetupModel PageSetup { get; } = new();
     public string? PrintArea { get; init; }
+    public (int FirstRow, int LastRow)? PrintTitleRows { get; set; }
+    public (int FirstCol, int LastCol)? PrintTitleCols { get; set; }
     public int MaxRow { get; set; }
     public int MaxCol { get; set; }
 }
@@ -90,6 +92,30 @@ internal sealed record CellAlignment(
     int Indent = 0,
     int TextRotation = 0);
 
+internal sealed record PageBreak(int Id, int Max, bool Manual);
+
+/// <summary>页眉页脚（按 1 起页码选择奇偶/首页变体）。</summary>
+internal sealed record HeaderFooterModel(
+    string? OddHeader = null,
+    string? OddFooter = null,
+    string? EvenHeader = null,
+    string? EvenFooter = null,
+    string? FirstHeader = null,
+    string? FirstFooter = null,
+    bool DifferentOddEven = false,
+    bool DifferentFirst = false)
+{
+    public string? HeaderFor(int pageNumber)
+        => DifferentFirst && pageNumber == 1 ? FirstHeader
+         : DifferentOddEven && pageNumber % 2 == 0 ? EvenHeader ?? OddHeader
+         : OddHeader;
+
+    public string? FooterFor(int pageNumber)
+        => DifferentFirst && pageNumber == 1 ? FirstFooter
+         : DifferentOddEven && pageNumber % 2 == 0 ? EvenFooter ?? OddFooter
+         : OddFooter;
+}
+
 internal sealed class PageSetupModel
 {
     public double PaperWidth { get; set; } = 595.28;
@@ -99,6 +125,8 @@ internal sealed class PageSetupModel
     public double RightMargin { get; set; } = 0.7 * 72;
     public double TopMargin { get; set; } = 0.75 * 72;
     public double BottomMargin { get; set; } = 0.75 * 72;
+    public double HeaderMargin { get; set; } = 0.3 * 72;
+    public double FooterMargin { get; set; } = 0.3 * 72;
     /// <summary>缩放比例（1.0 = 100%）。</summary>
     public double Scale { get; set; } = 1.0;
     public bool FitToPage { get; set; }
@@ -106,6 +134,12 @@ internal sealed class PageSetupModel
     public int FitToHeight { get; set; } = 1;
     public bool PageOrderDownThenOver { get; set; } = true;
     public bool GridLines { get; set; }
+    public bool Headings { get; set; }
+    public bool HorizontalCentered { get; set; }
+    public bool VerticalCentered { get; set; }
+    public HeaderFooterModel HeaderFooter { get; set; } = new();
+    public List<PageBreak> RowBreaks { get; } = new();
+    public List<PageBreak> ColBreaks { get; } = new();
 }
 
 /// <summary>解析与布局共用的去重告警收集器：相同消息只记录一次。</summary>

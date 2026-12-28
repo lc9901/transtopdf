@@ -59,15 +59,16 @@ public sealed class VisualRegressionTests
         AssertVisualBaselines(sampleId, pdf.ToArray(), 1);
     }
 
-    /// <summary>XLSX 阶段视觉基线：X1（3.1 网格、样式、数字格式、换行与合并单元格）。</summary>
+    /// <summary>XLSX 阶段视觉基线：X1（3.1 网格与样式）、X2（3.2 打印标题/页眉页脚/数字格式）。</summary>
     [Theory]
-    [InlineData("X1")]
-    public void Xlsx_Samples_MatchVisualBaselines(string sampleId)
+    [InlineData("X1", 1)]
+    [InlineData("X2", 2)]
+    public void Xlsx_Samples_MatchVisualBaselines(string sampleId, int expectedPages)
     {
         using var xlsx = VisualSamples.BuildXlsx(sampleId);
         using var pdf = new MemoryStream();
         XlsxConverter.Convert(xlsx, pdf);
-        AssertVisualBaselines(sampleId, pdf.ToArray(), 1);
+        AssertVisualBaselines(sampleId, pdf.ToArray(), expectedPages);
     }
 
     private void AssertVisualBaselines(string sampleId, byte[] bytes, int expectedPages)

@@ -990,6 +990,7 @@ internal static class VisualSamples
     public static MemoryStream BuildXlsx(string sampleId) => sampleId switch
     {
         "X1" => BuildX1Sheet(),
+        "X2" => BuildX2Sheet(),
         _ => throw new ArgumentOutOfRangeException(nameof(sampleId), sampleId, "未知 XLSX 样本编号。"),
     };
 
@@ -1095,5 +1096,127 @@ internal static class VisualSamples
 
         return RawXlsx.Build(new[] { new RawXlsxSheet("季度汇总", sheetXml) },
             new RawXlsxOptions(StylesXml: styles));
+    }
+
+    /// <summary>
+    /// X2：阶段 3.2 样本——打印标题行 2 页重复、页眉页脚 &amp;P/&amp;N/&amp;A 代码、
+    /// 行列标题（headings）、日期/货币（负数括号）/百分比数字格式与合计行。
+    /// </summary>
+    private static MemoryStream BuildX2Sheet()
+    {
+        string styles =
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>" +
+            "<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">" +
+            "<numFmts count=\"3\">" +
+            "<numFmt numFmtId=\"164\" formatCode=\"yyyy-mm-dd\"/>" +
+            "<numFmt numFmtId=\"165\" formatCode=\"&quot;$&quot;#,##0.00_);(&quot;$&quot;#,##0.00)\"/>" +
+            "<numFmt numFmtId=\"166\" formatCode=\"0.0%\"/>" +
+            "</numFmts>" +
+            "<fonts count=\"4\">" +
+            "<font><sz val=\"10\"/><name val=\"Arial\"/></font>" +
+            "<font><b/><sz val=\"14\"/><color rgb=\"FF1F4E79\"/><name val=\"Arial\"/></font>" +
+            "<font><b/><sz val=\"10\"/><color rgb=\"FFFFFFFF\"/><name val=\"Arial\"/></font>" +
+            "<font><b/><sz val=\"10\"/><color rgb=\"FF1F4E79\"/><name val=\"Arial\"/></font>" +
+            "</fonts>" +
+            "<fills count=\"4\">" +
+            "<fill><patternFill patternType=\"none\"/></fill>" +
+            "<fill><patternFill patternType=\"gray125\"/></fill>" +
+            "<fill><patternFill patternType=\"solid\"><fgColor rgb=\"FF1F4E79\"/></patternFill></fill>" +
+            "<fill><patternFill patternType=\"solid\"><fgColor rgb=\"FFD9E1F2\"/></patternFill></fill>" +
+            "</fills>" +
+            "<borders count=\"3\">" +
+            "<border><left/><right/><top/><bottom/><diagonal/></border>" +
+            "<border><left style=\"thin\"><color rgb=\"FFB4C6E7\"/></left>" +
+            "<right style=\"thin\"><color rgb=\"FFB4C6E7\"/></right>" +
+            "<top style=\"thin\"><color rgb=\"FFB4C6E7\"/></top>" +
+            "<bottom style=\"thin\"><color rgb=\"FFB4C6E7\"/></bottom><diagonal/></border>" +
+            "<border><left style=\"thin\"><color rgb=\"FFB4C6E7\"/></left>" +
+            "<right style=\"thin\"><color rgb=\"FFB4C6E7\"/></right>" +
+            "<top style=\"thin\"><color rgb=\"FFB4C6E7\"/></top>" +
+            "<bottom style=\"medium\"><color rgb=\"FF1F4E79\"/></bottom><diagonal/></border>" +
+            "</borders>" +
+            "<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>" +
+            "<cellXfs count=\"11\">" +
+            "<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/>" +
+            "<xf numFmtId=\"0\" fontId=\"1\" fillId=\"0\" borderId=\"0\" applyAlignment=\"1\">" +
+            "<alignment horizontal=\"left\" vertical=\"center\"/></xf>" +
+            "<xf numFmtId=\"0\" fontId=\"2\" fillId=\"2\" borderId=\"1\" applyAlignment=\"1\">" +
+            "<alignment horizontal=\"center\" vertical=\"center\"/></xf>" +
+            "<xf numFmtId=\"164\" fontId=\"0\" fillId=\"0\" borderId=\"1\" applyAlignment=\"1\">" +
+            "<alignment horizontal=\"center\" vertical=\"center\"/></xf>" +
+            "<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"1\" applyAlignment=\"1\">" +
+            "<alignment horizontal=\"left\" vertical=\"center\"/></xf>" +
+            "<xf numFmtId=\"3\" fontId=\"0\" fillId=\"0\" borderId=\"1\" applyAlignment=\"1\">" +
+            "<alignment horizontal=\"right\" vertical=\"center\"/></xf>" +
+            "<xf numFmtId=\"165\" fontId=\"0\" fillId=\"0\" borderId=\"1\" applyAlignment=\"1\">" +
+            "<alignment horizontal=\"right\" vertical=\"center\"/></xf>" +
+            "<xf numFmtId=\"166\" fontId=\"0\" fillId=\"0\" borderId=\"1\" applyAlignment=\"1\">" +
+            "<alignment horizontal=\"right\" vertical=\"center\"/></xf>" +
+            "<xf numFmtId=\"0\" fontId=\"3\" fillId=\"3\" borderId=\"2\" applyAlignment=\"1\">" +
+            "<alignment horizontal=\"left\" vertical=\"center\"/></xf>" +
+            "<xf numFmtId=\"3\" fontId=\"3\" fillId=\"3\" borderId=\"2\" applyAlignment=\"1\">" +
+            "<alignment horizontal=\"right\" vertical=\"center\"/></xf>" +
+            "<xf numFmtId=\"165\" fontId=\"3\" fillId=\"3\" borderId=\"2\" applyAlignment=\"1\">" +
+            "<alignment horizontal=\"right\" vertical=\"center\"/></xf>" +
+            "</cellXfs></styleSheet>";
+
+        string T(string r, string text, int s = 4)
+            => $"<c r=\"{r}\" t=\"inlineStr\" s=\"{s}\"><is><t>{text}</t></is></c>";
+        string N(string r, string value, int s)
+            => $"<c r=\"{r}\" s=\"{s}\"><v>{value}</v></c>";
+        string RowXml(int r, double ht, params string[] cells)
+            => $"<row r=\"{r}\" ht=\"{ht}\">{string.Concat(cells)}</row>";
+
+        string[] products = { "企业服务套件", "云平台订阅", "数据分析服务", "安全审计模块", "技术支持服务" };
+        var rows = new StringBuilder();
+        rows.Append(RowXml(1, 22, T("A1", "XLSX 视觉基线样本 X2 · 打印标题、页眉页脚与数字格式", 1)));
+        rows.Append(RowXml(2, 20,
+            T("A2", "日期", 2), T("B2", "产品", 2), T("C2", "数量", 2),
+            T("D2", "金额（美元）", 2), T("E2", "折扣率", 2)));
+        double totalQty = 0, totalAmount = 0;
+        for (int i = 0; i < 36; i++)
+        {
+            int row = 3 + i;
+            int qty = 100 + i * 7;
+            double amount = 1250.5 + i * 317.25;
+            if (i % 6 == 5) amount = -amount; // 负金额显示括号
+            double discount = (i % 4) * 0.05;
+            totalQty += qty;
+            totalAmount += amount;
+            rows.Append(RowXml(row, 20,
+                N($"A{row}", (45292 + i).ToString(), 3),
+                T($"B{row}", products[i % products.Length]),
+                N($"C{row}", qty.ToString(), 5),
+                N($"D{row}", amount.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture), 6),
+                N($"E{row}", discount.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture), 7)));
+        }
+        rows.Append(RowXml(39, 22,
+            T("A39", "合计", 8), T("B39", "", 8),
+            N("C39", totalQty.ToString("0"), 9),
+            N("D39", totalAmount.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture), 10),
+            T("E39", "", 8)));
+        string sheetXml =
+            "<sheetPr><pageSetUpPr fitToPage=\"0\"/></sheetPr>" +
+            "<sheetFormatPr defaultColWidth=\"8.43\" defaultRowHeight=\"15\"/>" +
+            "<cols>" +
+            "<col min=\"1\" max=\"1\" width=\"14\" customWidth=\"1\"/>" +
+            "<col min=\"2\" max=\"2\" width=\"18\" customWidth=\"1\"/>" +
+            "<col min=\"3\" max=\"3\" width=\"12\" customWidth=\"1\"/>" +
+            "<col min=\"4\" max=\"4\" width=\"18\" customWidth=\"1\"/>" +
+            "<col min=\"5\" max=\"5\" width=\"12\" customWidth=\"1\"/>" +
+            "</cols>" +
+            $"<sheetData>{rows}</sheetData>" +
+            "<mergeCells count=\"2\"><mergeCell ref=\"A1:E1\"/><mergeCell ref=\"A39:B39\"/></mergeCells>" +
+            "<pageMargins left=\"0.6\" right=\"0.6\" top=\"0.7\" bottom=\"0.7\" header=\"0.3\" footer=\"0.3\"/>" +
+            "<pageSetup paperSize=\"9\" orientation=\"portrait\" scale=\"100\"/>" +
+            "<printOptions gridLines=\"0\" headings=\"1\"/>" +
+            "<headerFooter>" +
+            "<oddHeader>&amp;L销售月报&amp;R第 &amp;P 页 / 共 &amp;N 页</oddHeader>" +
+            "<oddFooter>&amp;C&amp;A · 第 &amp;P 页&amp;R共 &amp;N 页</oddFooter>" +
+            "</headerFooter>";
+
+        return RawXlsx.Build(new[] { new RawXlsxSheet("销售明细", sheetXml, PrintAreaRef: "销售明细!$A$1:$E$39") },
+            new RawXlsxOptions(StylesXml: styles, DefinedNamesXml:
+                "<definedName name=\"_xlnm.Print_Titles\" localSheetId=\"0\">销售明细!$1:$2</definedName>"));
     }
 }

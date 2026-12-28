@@ -2,7 +2,7 @@
 
 本文档定义 XLSX → PDF 的分层、数据模型、网格分页与数字格式边界、对象范围与公开 API 契约。OOXML 元素映射与硬事实见 `.ai/modules/xlsx.md`，PDF 输出与字体裁剪细节见 `.ai/modules/pdf-backend.md`。
 
-状态：2026-12-28 起草（D15 启动阶段 3 设计）；**3.1 已实现并验证**（`Transtopdf.Xlsx`、`XlsxConverter`、X1 视觉基线，159/159 测试通过）。公开 API 与项目结构已于 2026-12-28 经用户确认落地，3.2/3.3 按下方范围推进。
+状态：2026-12-28 起草（D15 启动阶段 3 设计）；**3.1、3.2 已实现并验证**（`Transtopdf.Xlsx`、`XlsxConverter`、`NumberFormatter`，X1–X2 视觉基线，167/167 测试通过）。公开 API 与项目结构已于 2026-12-28 经用户确认落地，3.3 按下方范围推进。
 
 ---
 
@@ -74,7 +74,7 @@ IR 类型全部 `internal`，不暴露到公开 API。
 
 **3.1（骨架与基础分页）— 已实现**：解析 `workbook.xml`（表顺序、隐藏、`date1904`、打印区域）、`styles.xml`（`numFmt`/`fonts`/`fills`/`borders`/`cellXfs`/`numFmts`）、`sharedStrings.xml`、`worksheets/sheetN.xml`（`sheetFormatPr`/`cols`/`rows`/`c`/`mergeCells`/`pageMargins`/`pageSetup`/`printOptions`）；`XlsxLayoutEngine` 完成网格坐标、基础分页（`scale` 与统一缩放、行列切页）、纯文本与基本数字（General/整数/小数/千分位/百分比）、字体/字号/粗斜/下划线/颜色、纯色填充、基本边框（thin/medium/dashed/dotted 按线宽近似）、水平垂直对齐、换行、隐藏行列、合并单元格、打印网格线；`XlsxConverter` 门面；`XlsxConverterTests` 12 项 + X1 视觉样本。`fitToPage`/`fitToWidth`/`fitToHeight` 与 `pageOrder` 已在 3.1 提前实现。
 
-**3.2（数字格式与打印设置补强）**：`NumberFormatter` 完整 `numFmt` 代码与内置 ID 0–49；日期/时间/科学计数/货币/文本/四段式与颜色段；`printTitles` 重复标题行列；`rowBreaks`/`colBreaks`；`headerFooter` 与 `&P`/`&N` 等代码；`printOptions` 的 `headings`、`horizontalCentered`/`verticalCentered`；文本溢出与 `shrinkToFit`、数字不足显示 `###`、缩进、旋转 0/90/-90；X2 样本。
+**3.2（数字格式与打印设置补强）— 已实现**：`NumberFormatter` 完整 `numFmt` 代码与内置 ID 0–49；日期/时间/科学计数/货币/文本/四段式与颜色段；`printTitles` 重复标题行列；`rowBreaks`/`colBreaks`；`headerFooter` 与 `&P`/`&N` 等代码；`printOptions` 的 `headings`、`horizontalCentered`/`verticalCentered`；`shrinkToFit`、数字不足显示 `###`、缩进、旋转 0/90/-90（逐字竖排近似）；X2 视觉样本（2 页）。
 
 **3.3（XLSX 增强）**：单元格图片（三种锚点、裁剪）、条件格式基础规则（`cellIs`/`colorScale` 填充近似）、富文本取纯文本（或保留颜色，视样本）、图表/形状/文本框占位告警；X1–Xn 视觉基线。
 
