@@ -55,7 +55,7 @@
 
 ## 5. 阶段分级（与 `doc/04` 第 6 节一致）
 
-- **2.1 必做**：`presentation.xml`（`sldSz`、顺序、隐藏）、`slideN.xml`、图片 part；纯色/图片背景；`p:sp` 矩形与文本框基础排版、`p:pic` JPEG/PNG、直线；`PptxConverter` 门面；`RawPptx` 构造器、`PptxConverterTests` 与 P1 视觉样本。
+- **2.1（已实现，2026-12-28）**：`presentation.xml`（`sldSz`、顺序、隐藏）、`slideN.xml`、图片 part；纯色/图片背景；`p:sp` 矩形与文本框基础排版、`p:pic` JPEG/PNG、直线；`PptxConverter` 门面；`RawPptx` 构造器、`PptxConverterTests` 与 P1 视觉样本。2.1 内的临时近似（`schemeClr` 用内置默认主题色、主题字体 `+mj-lt` 等回落默认字体、渐变取首色标纯色、非矩形几何按外接矩形、忽略旋转/透明度/`normAutofit`/竖排、跳过 `p:grpSp` 与 `a:tbl`）均发去重告警，写 2.2/2.3 时须逐项替换并同步删除对应告警文案。
 - **2.2**：主题（`clrScheme`/`fontScheme`/`fmtScheme`）、`slideMaster`/`slideLayout` 占位符继承、`p:txStyles`、`schemeClr` 变换、项目符号/自动编号、行距段距、`normAutofit`/`spAutoFit` 基础策略、`p:style`、`bgRef`。
 - **2.3**：`a:tbl`、组合变换、`rot`/`flip`、`a:prstGeom`/`a:custGeom`、虚线/箭头、渐变近似、图片裁剪；需 Core 绘制指令扩展（路径/变换/透明度），属审批项。
 - **2.4**：`a:hlinkClick` 链接注释、`c:chart` 柱/折线/饼图基础绘制（视样本）；SmartArt/OLE/媒体保持占位告警。

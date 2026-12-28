@@ -669,4 +669,109 @@ internal static class VisualSamples
         return RawDocx.Build(body.ToString(),
             sectionPropsXml: "<w:docGrid w:type=\"lines\" w:linePitch=\"420\"/>");
     }
+
+    // ---------------- PPTX 样本 ----------------
+
+    /// <summary>构建 PPTX 阶段视觉样本（P1…）。</summary>
+    public static MemoryStream BuildPptx(string sampleId) => sampleId switch
+    {
+        "P1" => BuildP1PptxSlide(),
+        _ => throw new ArgumentOutOfRangeException(nameof(sampleId), sampleId, "未知 PPTX 样本编号。"),
+    };
+
+    /// <summary>
+    /// P1：阶段 2.1 基础幻灯片——纯色背景、标题栏矩形、多段文本框（对齐/换行/中英混排/粗斜下划线）、
+    /// PNG 图片、水平连接符与底对齐文本框。
+    /// </summary>
+    private static MemoryStream BuildP1PptxSlide()
+    {
+        static string Emu(double pt) => ((long)Math.Round(pt * 12700)).ToString();
+        static string Xfrm(double x, double y, double w, double h)
+            => $"<a:xfrm><a:off x=\"{Emu(x)}\" y=\"{Emu(y)}\"/><a:ext cx=\"{Emu(w)}\" cy=\"{Emu(h)}\"/></a:xfrm>";
+        static string Solid(string hex) => $"<a:solidFill><a:srgbClr val=\"{hex}\"/></a:solidFill>";
+        static string Run(string text, string attrs, string children = "")
+            => $"<a:r><a:rPr{attrs}>{children}</a:rPr><a:t>{text}</a:t></a:r>";
+        static string Para(string runs, string pPrChildren = "", string algn = "")
+            => $"<a:p>{(pPrChildren.Length > 0 || algn.Length > 0 ? $"<a:pPr{(algn.Length > 0 ? $" algn=\"{algn}\"" : "")}>{pPrChildren}</a:pPr>" : "")}{runs}</a:p>";
+        static string Rect(int id, double x, double y, double w, double h, string spPrExtra, string txBody = "")
+            => $"<p:sp><p:nvSpPr><p:cNvPr id=\"{id}\" name=\"Shape{id}\"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>" +
+               $"<p:spPr>{Xfrm(x, y, w, h)}<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>{spPrExtra}</p:spPr>" +
+               txBody + "</p:sp>";
+
+        string ea = "<a:ea typeface=\"SimHei\"/>";
+        string latin = "<a:latin typeface=\"Arial\"/>";
+
+        var shapes = new StringBuilder();
+
+        // 顶部深蓝标题栏（垂直居中标题）
+        shapes.Append(Rect(2, 0, 0, 720, 84, Solid("1F4E79"),
+            $"<p:txBody><a:bodyPr anchor=\"ctr\" lIns=\"{Emu(32)}\" rIns=\"{Emu(32)}\"/><a:lstStyle/>" +
+            Para(Run("PPTX 视觉基线样本 P1 · 中文标题与文本框", " sz=\"2800\" b=\"1\"", Solid("FFFFFF") + ea + latin)) +
+            "</p:txBody>"));
+
+        // 副标题
+        shapes.Append(Rect(3, 32, 96, 656, 32, "",
+            "<p:txBody><a:bodyPr lIns=\"0\" rIns=\"0\" tIns=\"0\" bIns=\"0\"/><a:lstStyle/>" +
+            Para(Run("阶段 2.1：sldSz 页面尺寸、形状与文本框、PNG 图片、纯色背景", " sz=\"1400\"", Solid("595959") + ea + latin)) +
+            "</p:txBody>"));
+
+        // 左侧白色面板（填充 + 描边）
+        shapes.Append(Rect(4, 32, 140, 400, 232, Solid("FFFFFF") + $"<a:ln w=\"{Emu(1)}\">{Solid("8EA9DB")}</a:ln>"));
+
+        // 面板内多段文本：标题、自动换行正文、中英混排样式、居中行
+        shapes.Append(Rect(5, 48, 152, 368, 208, "",
+            $"<p:txBody><a:bodyPr lIns=\"{Emu(4)}\" rIns=\"{Emu(4)}\" tIns=\"{Emu(2)}\" bIns=\"{Emu(2)}\"/><a:lstStyle/>" +
+            Para(Run("一、基础形状与文本排版", " sz=\"1800\" b=\"1\"", Solid("1F4E79") + ea + latin),
+                "<a:spcAft><a:spcPts val=\"600\"/></a:spcAft>") +
+            Para(Run("本样本由 RawPptx 拼装最小 PPTX 包，验证矩形填充与描边、文本框内边距、多段排版、中文自动换行与中英文混排字体选择；文本超出形状时按顶端对齐向下溢出。",
+                    " sz=\"1400\"", Solid("333333") + ea + latin),
+                "<a:lnSpc><a:spcPct val=\"120000\"/></a:lnSpc><a:spcAft><a:spcPts val=\"600\"/></a:spcAft>") +
+            Para(Run("混排样式：", " sz=\"1400\"", Solid("333333") + ea + latin) +
+                 Run("Bold English", " sz=\"1400\" b=\"1\"", Solid("C00000") + latin) +
+                 Run("、", " sz=\"1400\"", Solid("333333") + ea) +
+                 Run("下划线 Underline", " sz=\"1400\" u=\"sng\"", Solid("1F4E79") + latin + ea),
+                "<a:spcAft><a:spcPts val=\"400\"/></a:spcAft>") +
+            Para(Run("居中对齐的结束行：样本 P1", " sz=\"1400\" i=\"1\"", Solid("595959") + ea + latin), algn: "ctr") +
+            "</p:txBody>"));
+
+        // 右侧渐变 PNG 图片与说明
+        int iw = 48, ih = 28;
+        byte[] rgb = new byte[iw * ih * 3];
+        for (int y = 0; y < ih; y++)
+        {
+            for (int x = 0; x < iw; x++)
+            {
+                double t = (double)x / (iw - 1);
+                int o = (y * iw + x) * 3;
+                rgb[o] = (byte)Math.Round(0x2E + (0xF4 - 0x2E) * t);
+                rgb[o + 1] = (byte)Math.Round(0x86 + (0x8C - 0x86) * t);
+                rgb[o + 2] = (byte)Math.Round(0xAB + (0x06 - 0xAB) * t);
+            }
+        }
+        byte[] png = TestPng.EncodeRgb(iw, ih, rgb);
+        shapes.Append("<p:pic><p:nvPicPr><p:cNvPr id=\"6\" name=\"Gradient\"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>" +
+                      "<p:blipFill><a:blip r:embed=\"rId1\"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>" +
+                      $"<p:spPr>{Xfrm(456, 146, 224, 126)}<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr>" +
+                      "</p:pic>");
+        shapes.Append(Rect(7, 456, 280, 224, 24, "",
+            $"<p:txBody><a:bodyPr lIns=\"0\" rIns=\"0\" tIns=\"0\" bIns=\"0\"/><a:lstStyle/>" +
+            Para(Run("内嵌 PNG 图片（渐变）与图注", " sz=\"1200\"", Solid("595959") + ea + latin), algn: "ctr") +
+            "</p:txBody>"));
+
+        // 水平连接符
+        shapes.Append("<p:cxnSp><p:nvCxnSpPr><p:cNvPr id=\"8\" name=\"Separator\"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr>" +
+                      $"<p:spPr>{Xfrm(32, 392, 656, 0)}<a:prstGeom prst=\"line\"><a:avLst/></a:prstGeom>" +
+                      $"<a:ln w=\"{Emu(1)}\">{Solid("8EA9DB")}</a:ln></p:spPr></p:cxnSp>");
+
+        // 底部底对齐文本框：左/中/右对齐三行
+        shapes.Append(Rect(9, 32, 410, 656, 92, "",
+            "<p:txBody><a:bodyPr anchor=\"b\" lIns=\"0\" rIns=\"0\" tIns=\"0\" bIns=\"0\"/><a:lstStyle/>" +
+            Para(Run("左对齐：PPTX → PDF，每张幻灯片一页，页面尺寸由 p:sldSz 决定。", " sz=\"1300\"", Solid("262626") + ea + latin)) +
+            Para(Run("居中对齐：矩形填充与描边、连接符、图片裁剪按 2.3 扩展。", " sz=\"1300\"", Solid("262626") + ea + latin), algn: "ctr") +
+            Para(Run("右对齐：P1 · 阶段 2.1 视觉回归基线", " sz=\"1300\"", Solid("262626") + ea + latin), algn: "r") +
+            "</p:txBody>"));
+
+        string bg = $"<p:bg><p:bgPr>{Solid("F7F3E8")}</p:bgPr></p:bg>";
+        return RawPptx.Build(shapes.ToString(), 720, 540, png, bg);
+    }
 }

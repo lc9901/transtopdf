@@ -9,6 +9,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Transtopdf" />
     <InternalsVisibleTo Include="Transtopdf.Docx" />
+    <InternalsVisibleTo Include="Transtopdf.Pptx" />
     <InternalsVisibleTo Include="Transtopdf.Pdf" />
     <InternalsVisibleTo Include="Transtopdf.Tests" />
   </ItemGroup>

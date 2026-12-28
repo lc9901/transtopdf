@@ -2,7 +2,7 @@
 
 本文档定义 PPTX → PDF 的分层、数据模型、布局规则边界、对象范围与公开 API 契约。OOXML 元素映射与硬事实见 `.ai/modules/pptx.md`，PDF 输出与字体裁剪细节见 `.ai/modules/pdf-backend.md`。
 
-状态：2026-12-28 起草（D15 启动阶段 2）。公开 API、项目结构及 Core 绘制指令扩展需确认后再进入 2.1 编码。
+状态：2026-12-28 起草（D15 启动阶段 2）；**2.1 已实现并验证**（见 §6.1），2.2 起按本设计继续；公开 API 与项目结构已于 2026-12-28 获用户确认，Core 绘制指令扩展（§5）在 2.3 前另行请示。
 
 ---
 
@@ -88,6 +88,13 @@ pptx (ZIP/OOXML)
 ## 6. 阶段 2 对象范围
 
 **2.1（骨架与基础渲染）必做**：解析 `presentation.xml`（`sldSz`、幻灯片顺序）、`slideN.xml`、关系与图片 part；纯色/图片背景；`p:sp` 矩形与文本框（段落、`a:rPr` 字体/字号/粗斜/颜色、`a:pPr` 对齐与缩进、内边距、垂直锚点）；`p:pic` JPEG/PNG；`p:cxnSp`/`a:ln` 直线；`PptxConverter` 门面；`PptxConverterTests` + P1 视觉样本。
+
+**2.1 实现记录（2026-12-28）**：已按上述范围落地，实际实现与测试见 `PROGRESS.md`「变更记录」2026-12-28 阶段 2.1 条目；与草案的差异/细化：
+- 主题相关：`schemeClr` 按内置 Office 默认主题色近似（含 `tx1/bg1/tx2/bg2` 映射）、主题字体引用回落默认字体、渐变按首个色标纯色、颜色透明度忽略、`bgRef` 按引用色近似，均告警一次，2.2 替换为真实 `theme1.xml`/母版/版式解析。
+- 几何相关：仅 `rect` 与 `line` 精确绘制，`roundRect`/`ellipse`/其他预设几何按外接矩形近似并告警（2.3 引入路径指令后替换）；旋转忽略并告警；组合 `p:grpSp` 与表格 `a:tbl` 跳过并告警；图片裁剪负值（外扩）忽略并告警。
+- 文本：按 CJK（`a:ea`）与非 CJK（`a:latin`）字符分段选字体；`just` 暂按左对齐、`spcPct` 段前段后按 0、`normAutofit`/`spAutoFit` 按原始字号、竖排按横排，均告警；行高按 `1.2 × 字体`、基线距行顶 `0.82 × 字体`（单倍行距），`lnSpc` 百分比乘该行高，`spcPts` 为固定行高。
+- 隐藏幻灯片 `p:sld@show="0"` 跳过并告警；`p:graphicFrame` 的图表/SmartArt/OLE 按 `ImageFallbackPolicy` 占位（灰框）/跳过/抛 `ConversionException`；图片格式不支持同样走该策略。
+- 测试：`PptxConverterTests` 14 项 + `VisualRegressionTests.Pptx_P1_MatchesVisualBaseline`（`tests/baselines/P1-p1.png`）。P1 实测：1 页 / PDF 58,294 B / 字体流压缩 50,394 B、解压 514,784 B（720×540pt @150DPI 渲染 1500×1125）。
 
 **2.2（主题与继承）**：`theme1.xml`、`slideMaster`/`slideLayout` 占位符几何与 `p:txStyles`；`schemeClr` 变换与主题字体；项目符号/自动编号与多级缩进；行距/段前段后；`normAutofit`/`spAutoFit` 基础策略；`p:style` 主题引用；`bgRef`。
 

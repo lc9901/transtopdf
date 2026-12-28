@@ -14,6 +14,7 @@
   <ItemGroup>
     <ProjectReference Include="..\Transtopdf.Core\Transtopdf.Core.csproj" />
     <ProjectReference Include="..\Transtopdf.Docx\Transtopdf.Docx.csproj" />
+    <ProjectReference Include="..\Transtopdf.Pptx\Transtopdf.Pptx.csproj" />
     <ProjectReference Include="..\Transtopdf.Pdf\Transtopdf.Pdf.csproj" />
   </ItemGroup>
 </Project>

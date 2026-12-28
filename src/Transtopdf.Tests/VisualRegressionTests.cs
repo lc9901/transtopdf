@@ -5,7 +5,7 @@ using Xunit.Abstractions;
 namespace Transtopdf.Tests;
 
 /// <summary>
-/// S1–S11 验收样本的视觉回归与长文档稳定性测试。
+/// S1–S11（DOCX）与 P1（PPTX）验收样本的视觉回归与长文档稳定性测试。
 /// 基线页图位于 tests/baselines/（150 DPI RGB PNG），由 TRANSTOPDF_UPDATE_BASELINES=1 生成。
 /// 说明：基线绑定当前宿主字体集（SimHei 等系统字体），更换字体环境需重新生成基线并在 PROGRESS.md 记录。
 /// </summary>
@@ -43,8 +43,21 @@ public sealed class VisualRegressionTests
         using var docx = VisualSamples.Build(sampleId);
         using var pdf = new MemoryStream();
         DocxConverter.Convert(docx, pdf);
-        byte[] bytes = pdf.ToArray();
+        AssertVisualBaselines(sampleId, pdf.ToArray(), expectedPages);
+    }
 
+    /// <summary>PPTX 阶段视觉基线：P1（阶段 2.1 基础幻灯片）。</summary>
+    [Fact]
+    public void Pptx_P1_MatchesVisualBaseline()
+    {
+        using var pptx = VisualSamples.BuildPptx("P1");
+        using var pdf = new MemoryStream();
+        PptxConverter.Convert(pptx, pdf);
+        AssertVisualBaselines("P1", pdf.ToArray(), 1);
+    }
+
+    private void AssertVisualBaselines(string sampleId, byte[] bytes, int expectedPages)
+    {
         var pages = PdfiumHelper.RenderPagesRgb(bytes, RenderDpi);
         Assert.Equal(expectedPages, pages.Count);
         int fontRaw = PdfiumHelper.ExtractFontStreamLengths(bytes).Sum();

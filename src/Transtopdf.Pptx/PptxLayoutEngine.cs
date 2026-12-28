@@ -1,0 +1,458 @@
+using System.Text;
+using Transtopdf.Core;
+
+namespace Transtopdf.Pptx;
+
+/// <summary>
+/// PPTX 布局引擎：唯一几何来源。每张幻灯片输出一页 PdfPage。
+/// 内部使用「距幻灯片顶部的 y」计算（与 IR 一致），输出 DrawCommand 时转换为 PDF 左下角原点坐标。
+/// </summary>
+internal sealed class PptxLayoutEngine
+{
+    private const double DefaultLineHeightFactor = 1.2;
+    private const double BaselineFactor = 0.82;
+    private const double DefaultLineWidthPt = 0.75;
+
+    private readonly PresentationModel _model;
+    private readonly FontResolver _fonts;
+    private readonly WarningSink _warnings;
+    private readonly Dictionary<(string Family, bool Bold, bool Italic), FontSource> _fontCache = new();
+
+    public PptxLayoutEngine(PresentationModel model, FontResolver fonts, WarningSink warnings)
+    {
+        _model = model;
+        _fonts = fonts;
+        _warnings = warnings;
+    }
+
+    public IReadOnlyList<PdfPage> Layout()
+    {
+        var pages = new List<PdfPage>(_model.Slides.Count);
+        foreach (var slide in _model.Slides)
+        {
+            double pageHeight = _model.Height;
+            var commands = new List<DrawCommand>();
+            DrawBackground(commands, slide.Background, _model.Width, pageHeight);
+            foreach (var shape in slide.Shapes)
+                DrawShape(commands, shape, pageHeight);
+            pages.Add(new PdfPage(_model.Width, _model.Height, commands));
+        }
+        return pages;
+    }
+
+    // ---------------- 背景与形状 ----------------
+
+    private static void DrawBackground(List<DrawCommand> commands, BackgroundModel? background, double pageWidth, double pageHeight)
+    {
+        if (background is null) return;
+        if (background.SolidColor is { } color)
+            commands.Add(new DrawRectangleCommand(0, 0, pageWidth, pageHeight, color, null, 0));
+        if (background.Image is { } image)
+            commands.Add(new DrawImageCommand(0, 0, pageWidth, pageHeight, image));
+    }
+
+    private void DrawShape(List<DrawCommand> commands, ShapeNode shape, double pageHeight)
+    {
+        switch (shape)
+        {
+            case PlaceholderNode placeholder:
+                DrawPlaceholder(commands, placeholder, pageHeight);
+                break;
+            case AutoShapeNode auto:
+                DrawAutoShape(commands, auto, pageHeight);
+                break;
+            case ConnectorNode connector:
+                WarnRotation(connector.RotationDegrees);
+                DrawLineShape(commands, connector.X, connector.Y, connector.Width, connector.Height,
+                    connector.FlipH, connector.FlipV, connector.Line, pageHeight);
+                break;
+            case PictureNode picture:
+                DrawPicture(commands, picture, pageHeight);
+                break;
+        }
+    }
+
+    private void WarnRotation(double rotationDegrees)
+    {
+        if (Math.Abs(rotationDegrees) > 1e-6)
+            _warnings.Add("形状旋转（a:xfrm@rot）在 2.1 暂不支持，按未旋转绘制（2.3 实现）。");
+    }
+
+    private static void DrawPlaceholder(List<DrawCommand> commands, PlaceholderNode placeholder, double pageHeight)
+    {
+        if (placeholder.Width <= 0 || placeholder.Height <= 0) return;
+        commands.Add(new DrawRectangleCommand(
+            placeholder.X, pageHeight - (placeholder.Y + placeholder.Height),
+            placeholder.Width, placeholder.Height,
+            null, new PdfColor(160, 160, 160), 0.5));
+    }
+
+    private void DrawAutoShape(List<DrawCommand> commands, AutoShapeNode shape, double pageHeight)
+    {
+        WarnRotation(shape.RotationDegrees);
+
+        if (shape.Geometry == PresetGeometryKind.Line)
+        {
+            DrawLineShape(commands, shape.X, shape.Y, shape.Width, shape.Height, shape.FlipH, shape.FlipV,
+                shape.Line ?? new LineModel(PdfColor.Black, DefaultLineWidthPt), pageHeight);
+            return;
+        }
+
+        if (shape.Geometry != PresetGeometryKind.Rectangle)
+        {
+            string geometryName = string.IsNullOrWhiteSpace(shape.PresetName) ? shape.Geometry.ToString() : shape.PresetName!;
+            _warnings.Add($"预设几何 {geometryName} 在 2.1 中按外框矩形绘制（完整几何在 2.3 实现）。");
+        }
+
+        double bottom = pageHeight - (shape.Y + shape.Height);
+        if (shape.Fill is FillModel.SolidFill solid)
+            commands.Add(new DrawRectangleCommand(shape.X, bottom, shape.Width, shape.Height, solid.Color, null, 0));
+        if (shape.Line is { } line)
+            commands.Add(new DrawRectangleCommand(shape.X, bottom, shape.Width, shape.Height, null, line.Color, line.Width));
+        if (shape.Text is { } text)
+            DrawTextBody(commands, text, shape.X, shape.Y, shape.Width, shape.Height, pageHeight);
+    }
+
+    private void DrawPicture(List<DrawCommand> commands, PictureNode picture, double pageHeight)
+    {
+        WarnRotation(picture.RotationDegrees);
+        if (picture.Width <= 0 || picture.Height <= 0) return;
+        commands.Add(new DrawImageCommand(
+            picture.X, pageHeight - (picture.Y + picture.Height),
+            picture.Width, picture.Height, picture.Image, picture.Crop));
+    }
+
+    private static void DrawLineShape(List<DrawCommand> commands, double x, double y, double width, double height,
+        bool flipH, bool flipV, LineModel line, double pageHeight)
+    {
+        double x1 = flipH ? x + width : x;
+        double x2 = flipH ? x : x + width;
+        double y1 = flipV ? y + height : y;
+        double y2 = flipV ? y : y + height;
+        commands.Add(new DrawLineCommand(x1, pageHeight - y1, x2, pageHeight - y2, line.Color, line.Width));
+    }
+
+    // ---------------- 文本排版 ----------------
+
+    private sealed class TokenPiece
+    {
+        public string Text { get; init; } = string.Empty;
+        public bool IsSpace { get; init; }
+        public bool IsWord { get; init; }
+        public FontSource Font { get; init; } = null!;
+        public TextStyle Style { get; init; } = null!;
+        public IReadOnlyList<ShapedGlyph> Glyphs { get; init; } = Array.Empty<ShapedGlyph>();
+        public double Width { get; init; }
+    }
+
+    private sealed class TextLine
+    {
+        public List<TokenPiece> Pieces { get; } = new();
+        public double Width { get; set; }
+        public double MaxFontSize { get; set; }
+        public double Height { get; set; }
+        public double BaselineOffset { get; set; }
+    }
+
+    private readonly struct TextToken
+    {
+        public TextToken(string text, bool isSpace, bool isWord)
+        {
+            Text = text;
+            IsSpace = isSpace;
+            IsWord = isWord;
+        }
+
+        public string Text { get; }
+        public bool IsSpace { get; }
+        public bool IsWord { get; }
+    }
+
+    private void DrawTextBody(List<DrawCommand> commands, TextBodyModel body,
+        double shapeX, double shapeY, double shapeWidth, double shapeHeight, double pageHeight)
+    {
+        double boxLeft = shapeX + body.LeftInset;
+        double boxTop = shapeY + body.TopInset;
+        double boxWidth = Math.Max(1, shapeWidth - body.LeftInset - body.RightInset);
+        double boxHeight = Math.Max(0, shapeHeight - body.TopInset - body.BottomInset);
+
+        var laidOut = new List<(TextParagraph Paragraph, List<TextLine> Lines)>(body.Paragraphs.Count);
+        double totalHeight = 0;
+        foreach (var paragraph in body.Paragraphs)
+        {
+            var lines = BreakParagraph(paragraph, boxWidth, body.Wrap);
+            laidOut.Add((paragraph, lines));
+            totalHeight += paragraph.SpaceBefore + paragraph.SpaceAfter;
+            foreach (var line in lines)
+                totalHeight += line.Height;
+        }
+
+        double startY = body.Anchor switch
+        {
+            TextAnchor.Middle => boxTop + (boxHeight - totalHeight) / 2,
+            TextAnchor.Bottom => boxTop + boxHeight - totalHeight,
+            _ => boxTop,
+        };
+        // 文本高于形状时按顶端对齐向下溢出，与 PowerPoint 默认（不自动缩小、不裁剪）一致
+        if (startY < boxTop) startY = boxTop;
+
+        double y = startY;
+        foreach (var (paragraph, lines) in laidOut)
+        {
+            y += paragraph.SpaceBefore;
+            for (int li = 0; li < lines.Count; li++)
+            {
+                var line = lines[li];
+                double regionLeft = boxLeft + paragraph.MarginLeft;
+                double regionWidth = Math.Max(0, boxWidth - paragraph.MarginLeft);
+                double alignOffset = paragraph.Align switch
+                {
+                    TextAlign.Center => Math.Max(0, (regionWidth - line.Width) / 2),
+                    TextAlign.Right => Math.Max(0, regionWidth - line.Width),
+                    _ => 0,
+                };
+                double lineLeft = (li == 0 ? regionLeft + paragraph.Indent : regionLeft) + alignOffset;
+                EmitLine(commands, line, lineLeft, y, pageHeight);
+                y += line.Height;
+            }
+            y += paragraph.SpaceAfter;
+        }
+    }
+
+    private List<TextLine> BreakParagraph(TextParagraph paragraph, double boxWidth, bool wrap)
+    {
+        double available = wrap ? Math.Max(1, boxWidth - paragraph.MarginLeft) : double.PositiveInfinity;
+        var lines = new List<TextLine>();
+        var current = new TextLine();
+
+        void Flush()
+        {
+            // 行尾空白不参与行宽与对齐
+            while (current.Pieces.Count > 0 && current.Pieces[^1].IsSpace)
+            {
+                current.Width -= current.Pieces[^1].Width;
+                current.Pieces.RemoveAt(current.Pieces.Count - 1);
+            }
+            FinishLineMetrics(current, paragraph);
+            lines.Add(current);
+            current = new TextLine();
+        }
+
+        foreach (var inline in paragraph.Inlines)
+        {
+            if (inline is LineBreakInline)
+            {
+                Flush();
+                continue;
+            }
+            if (inline is not TextRun run || run.Text.Length == 0) continue;
+
+            foreach (var token in ShapeRunTokens(run.Text, run.Style))
+            {
+                // 折行后的行首空白丢弃；行尾空白在 Flush 中剔除
+                if (wrap && token.IsSpace && current.Pieces.Count == 0 && lines.Count > 0) continue;
+
+                if (wrap && current.Pieces.Count > 0 && current.Width + token.Width > available + 0.01)
+                    Flush();
+
+                // 超长英文单词/数字串：按字符拆开继续装入
+                if (wrap && current.Pieces.Count == 0 && token.IsWord && token.Width > available + 0.01 && token.Text.Length > 1)
+                {
+                    foreach (char c in token.Text)
+                    {
+                        string pieceText = c.ToString();
+                        var glyphs = _fonts.Shape(pieceText, token.Font);
+                        var charPiece = new TokenPiece
+                        {
+                            Text = pieceText, IsWord = true, Font = token.Font, Style = token.Style,
+                            Glyphs = glyphs,
+                            Width = _fonts.MeasureWidth(glyphs, token.Font, token.Style.FontSize),
+                        };
+                        if (current.Pieces.Count > 0 && current.Width + charPiece.Width > available + 0.01)
+                            Flush();
+                        current.Pieces.Add(charPiece);
+                        current.Width += charPiece.Width;
+                    }
+                    continue;
+                }
+
+                current.Pieces.Add(token);
+                current.Width += token.Width;
+            }
+        }
+
+        Flush();
+        return lines;
+    }
+
+    private static void FinishLineMetrics(TextLine line, TextParagraph paragraph)
+    {
+        double maxFontSize = paragraph.DefaultStyle.FontSize;
+        if (line.Pieces.Count > 0)
+        {
+            foreach (var piece in line.Pieces)
+            {
+                if (piece.Style.FontSize > maxFontSize) maxFontSize = piece.Style.FontSize;
+            }
+        }
+        if (maxFontSize <= 0) maxFontSize = 18;
+        line.MaxFontSize = maxFontSize;
+
+        double height = paragraph.LineSpacingExact.HasValue
+            ? Math.Max(1, paragraph.LineSpacingExact.Value)
+            : maxFontSize * DefaultLineHeightFactor * paragraph.LineSpacingMultiplier;
+        line.Height = Math.Max(1, height);
+        line.BaselineOffset = maxFontSize * BaselineFactor;
+    }
+
+    private List<TokenPiece> ShapeRunTokens(string text, TextStyle style)
+    {
+        var result = new List<TokenPiece>();
+        int i = 0;
+        while (i < text.Length)
+        {
+            int start = i;
+            bool eastAsian = IsEastAsian(text[i]);
+            while (i < text.Length && IsEastAsian(text[i]) == eastAsian) i++;
+            string chunk = text[start..i];
+            FontSource font = ResolveFont(style, eastAsian);
+            foreach (var token in Tokenize(chunk))
+            {
+                var glyphs = _fonts.Shape(token.Text, font);
+                result.Add(new TokenPiece
+                {
+                    Text = token.Text,
+                    IsSpace = token.IsSpace,
+                    IsWord = token.IsWord,
+                    Font = font,
+                    Style = style,
+                    Glyphs = glyphs,
+                    Width = _fonts.MeasureWidth(glyphs, font, style.FontSize),
+                });
+            }
+        }
+        return result;
+    }
+
+    private void EmitLine(List<DrawCommand> commands, TextLine line, double startX, double lineTop, double pageHeight)
+    {
+        double x = startX;
+        double? runX = null;
+        double runWidth = 0;
+        double runBaselineY = 0;
+        FontSource? runFont = null;
+        TextStyle? runStyle = null;
+        var runText = new StringBuilder();
+        var runGlyphs = new List<ShapedGlyph>();
+
+        void FlushRun()
+        {
+            if (runX.HasValue && runGlyphs.Count > 0)
+            {
+                commands.Add(new DrawTextCommand(
+                    runX.Value, runBaselineY, runText.ToString(), runGlyphs.ToArray(),
+                    runFont!, runStyle!.FontSize, runStyle.Color));
+                double thickness = Math.Max(0.5, runStyle.FontSize * 0.05);
+                if (runStyle.Underline)
+                {
+                    double uy = runBaselineY - Math.Max(1.0, runStyle.FontSize * 0.1);
+                    commands.Add(new DrawLineCommand(runX.Value, uy, runX.Value + runWidth, uy, runStyle.Color, thickness));
+                }
+                if (runStyle.Strike)
+                {
+                    double sy = runBaselineY + runStyle.FontSize * 0.28;
+                    commands.Add(new DrawLineCommand(runX.Value, sy, runX.Value + runWidth, sy, runStyle.Color, thickness));
+                }
+            }
+            runX = null;
+            runWidth = 0;
+            runFont = null;
+            runStyle = null;
+            runGlyphs.Clear();
+            runText.Clear();
+        }
+
+        foreach (var piece in line.Pieces)
+        {
+            // 上标/下标：沿基线上下平移（PowerPoint 的 baseline 为字号百分比，不改变字号）
+            double baselineShift = piece.Style.BaselineFraction * piece.Style.FontSize;
+            double baselineTop = lineTop + line.BaselineOffset - baselineShift;
+            double baselineY = pageHeight - baselineTop;
+
+            bool compatible = runX.HasValue
+                && runFont!.Key == piece.Font.Key
+                && runStyle!.FontSize == piece.Style.FontSize
+                && runStyle.Color == piece.Style.Color
+                && runStyle.Underline == piece.Style.Underline
+                && runStyle.Strike == piece.Style.Strike
+                && Math.Abs(runStyle.BaselineFraction - piece.Style.BaselineFraction) < 1e-9
+                && Math.Abs(runBaselineY - baselineY) < 1e-6;
+
+            if (!compatible)
+            {
+                FlushRun();
+                runX = x;
+                runBaselineY = baselineY;
+                runFont = piece.Font;
+                runStyle = piece.Style;
+            }
+
+            runText.Append(piece.Text);
+            runGlyphs.AddRange(piece.Glyphs);
+            runWidth += piece.Width;
+            x += piece.Width;
+        }
+        FlushRun();
+    }
+
+    // ---------------- 字体与分词 ----------------
+
+    private FontSource ResolveFont(TextStyle style, bool eastAsian)
+    {
+        string? family = eastAsian
+            ? (style.EastAsianFont ?? style.LatinFont)
+            : (style.LatinFont ?? style.EastAsianFont);
+        var key = (family ?? string.Empty, style.Bold, style.Italic);
+        if (_fontCache.TryGetValue(key, out var cached)) return cached;
+        FontSource font = _fonts.Resolve(family, style.Bold, style.Italic);
+        _fontCache[key] = font;
+        return font;
+    }
+
+    private static bool IsEastAsian(char c)
+        => (c >= 0x2E80 && c <= 0x9FFF)
+        || (c >= 0xF900 && c <= 0xFAFF)
+        || (c >= 0xFE30 && c <= 0xFE4F)
+        || (c >= 0xFF00 && c <= 0xFFEF);
+
+    private static bool IsWordChar(char c)
+        => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
+
+    private static List<TextToken> Tokenize(string text)
+    {
+        var tokens = new List<TextToken>();
+        int i = 0;
+        while (i < text.Length)
+        {
+            char c = text[i];
+            if (char.IsWhiteSpace(c))
+            {
+                int start = i;
+                while (i < text.Length && char.IsWhiteSpace(text[i])) i++;
+                tokens.Add(new TextToken(text[start..i], true, false));
+            }
+            else if (IsWordChar(c))
+            {
+                int start = i;
+                while (i < text.Length && IsWordChar(text[i])) i++;
+                tokens.Add(new TextToken(text[start..i], false, true));
+            }
+            else
+            {
+                tokens.Add(new TextToken(text[i..(i + 1)], false, false));
+                i++;
+            }
+        }
+        return tokens;
+    }
+}
