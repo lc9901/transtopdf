@@ -299,7 +299,10 @@ internal static partial class DocxParser
         return result;
     }
 
-    /// <summary>解析 wp:anchor 的 positionH/positionV；偏移为 EMU 转 pt，对齐优先于偏移。</summary>
+    /// <summary>
+    /// 解析 wp:anchor 的 positionH/positionV、环绕方式（wrapNone/wrapSquare/wrapTight/wrapThrough/wrapTopAndBottom）、
+    /// 四周环绕间距（distT/distB/distL/distR，EMU）、behindDoc 与 relativeHeight；偏移为 EMU 转 pt，对齐优先于偏移。
+    /// </summary>
     private static AnchorPosition? ParseAnchor(XElement anchor)
     {
         var h = anchor.Element(WP + "positionH");
@@ -318,13 +321,48 @@ internal static partial class DocxParser
             return string.IsNullOrWhiteSpace(raw) ? null : raw.Trim();
         }
 
+        // 环绕方式与间距：wrapSquare 等元素上的 dist* 优先于 wp:anchor 的同名属性
+        string wrapMode = "none";
+        double distL = EmuToPt(Attr(anchor, "distL"));
+        double distT = EmuToPt(Attr(anchor, "distT"));
+        double distR = EmuToPt(Attr(anchor, "distR"));
+        double distB = EmuToPt(Attr(anchor, "distB"));
+        var wrap = anchor.Element(WP + "wrapSquare") ?? anchor.Element(WP + "wrapTight")
+            ?? anchor.Element(WP + "wrapThrough") ?? anchor.Element(WP + "wrapTopAndBottom");
+        if (wrap is not null)
+        {
+            wrapMode = wrap.Name.LocalName switch
+            {
+                "wrapSquare" => "square",
+                "wrapTight" => "tight",
+                "wrapThrough" => "through",
+                "wrapTopAndBottom" => "topAndBottom",
+                _ => "none",
+            };
+            if (wrap.Attribute("distL") is not null) distL = EmuToPt(Attr(wrap, "distL"));
+            if (wrap.Attribute("distT") is not null) distT = EmuToPt(Attr(wrap, "distT"));
+            if (wrap.Attribute("distR") is not null) distR = EmuToPt(Attr(wrap, "distR"));
+            if (wrap.Attribute("distB") is not null) distB = EmuToPt(Attr(wrap, "distB"));
+        }
+
+        string? behindRaw = Attr(anchor, "behindDoc");
+        bool behind = behindRaw is "1" or "true" or "on";
+        int.TryParse(Attr(anchor, "relativeHeight"), NumberStyles.Integer, Inv, out int relativeHeight);
+
         return new AnchorPosition(
             Attr(h, "relativeFrom"),
             OffsetOf(h),
             AlignOf(h),
             Attr(v, "relativeFrom"),
             OffsetOf(v),
-            AlignOf(v));
+            AlignOf(v),
+            wrapMode,
+            Math.Max(0, distL),
+            Math.Max(0, distT),
+            Math.Max(0, distR),
+            Math.Max(0, distB),
+            behind,
+            relativeHeight);
     }
 
     /// <summary>DrawingML 文本框填充/描边：读取 wps:spPr 的 a:solidFill / a:ln，无显式声明时为无填充无描边。</summary>
@@ -453,13 +491,30 @@ internal static partial class DocxParser
             if (ParseVmlStyleValue(style, "margin-left") is null) offsetX = ParseVmlStyleLength(style, "left");
             double offsetY = ParseVmlStyleLength(style, "margin-top");
             if (ParseVmlStyleValue(style, "margin-top") is null) offsetY = ParseVmlStyleLength(style, "top");
+            // VML 并行属性：环绕方式、z-index（负值表示置于文字下方）与环绕间距
+            string wrapMode = ParseVmlStyleValue(style, "mso-wrap-style")?.Trim().ToLowerInvariant() switch
+            {
+                "square" => "square",
+                "tight" => "tight",
+                "through" => "through",
+                "top-and-bottom" or "topandbottom" => "topAndBottom",
+                _ => "none",
+            };
+            double.TryParse(ParseVmlStyleValue(style, "z-index"), NumberStyles.Float, Inv, out double zIndex);
             anchor = new AnchorPosition(
                 MapVmlHorizontalRelative(ParseVmlStyleValue(style, "mso-position-horizontal-relative")),
                 offsetX,
                 null,
                 MapVmlVerticalRelative(ParseVmlStyleValue(style, "mso-position-vertical-relative")),
                 offsetY,
-                null);
+                null,
+                wrapMode,
+                Math.Max(0, ParseVmlStyleLength(style, "mso-wrap-distance-left")),
+                Math.Max(0, ParseVmlStyleLength(style, "mso-wrap-distance-top")),
+                Math.Max(0, ParseVmlStyleLength(style, "mso-wrap-distance-right")),
+                Math.Max(0, ParseVmlStyleLength(style, "mso-wrap-distance-bottom")),
+                zIndex < 0,
+                (int)Math.Round(zIndex));
         }
 
         PdfColor? fill = null;

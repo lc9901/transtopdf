@@ -57,8 +57,8 @@ IR 类型全部为 `internal`，不暴露到公开 API。
 | 分页约束 | `w:br type="page"`、`pageBreakBefore`、`keepNext`、`keepLines`、`cantSplit` 为硬约束 |
 | 表格 | 先按 `tblGrid` / `tblW` 定列宽，再逐行测量；`tblHeader` 跨页重复；`vMerge` 跨页继承；行高与单元格内边距参与分页 |
 | 页眉页脚 | 按节解析 `headerReference` / `footerReference`，支持 `titlePg` 首页不同与奇偶页不同；页码域 `PAGE` / `NUMPAGES` 在布局时求值 |
-| 图片 | `wp:extent` EMU 转 pt 作为目标矩形（超宽/超高按比例缩放并参与分页）；`a:srcRect` 裁剪已实现（四边按比例放大完整图像并用 `re W n` 裁剪路径限定目标矩形），VML `cropleft` 等属性同样支持；`wp:anchor` 按 `positionH`/`positionV` 绝对定位并脱离正文流（支持 page/margin/column 及 character/paragraph/line 基准、`posOffset` 与 `align`，暂不实现文字环绕）；VML `w:pict` + `v:imagedata` 按 `style` 宽高（支持带单位长度）解析；`mc:AlternateContent` 只取 `mc:Choice` 优先的一份 |
-| 浮动对象 | `wp:anchor` 浮动图片与文本框不占用正文流宽度与行高，按锚点换算为距页面左上角的绝对坐标后叠加绘制；`behindDoc` 层序与 `wrapSquare/tight` 文字环绕留待二期 |
+| 图片 | `wp:extent` EMU 转 pt 作为目标矩形（超宽/超高按比例缩放并参与分页）；`a:srcRect` 裁剪已实现（四边按比例放大完整图像并用 `re W n` 裁剪路径限定目标矩形），VML `cropleft` 等属性同样支持；`wp:anchor` 按 `positionH`/`positionV` 绝对定位并脱离正文流（支持 page/margin/column 及 character/paragraph/line 基准、`posOffset` 与 `align`）；VML `w:pict` + `v:imagedata` 按 `style` 宽高（支持带单位长度）解析；`mc:AlternateContent` 只取 `mc:Choice` 优先的一份 |
+| 浮动对象与文字环绕 | `wp:anchor` 浮动图片与文本框不占用正文流宽度与行高，按锚点换算为距页面左上角的绝对坐标；环绕方式读取 `wp:wrapNone`/`wrapSquare`/`wrapTopAndBottom`（`wp:wrapTight`/`wrapThrough` 按外接矩形近似并告警一次）与 VML `mso-wrap-style`，四侧间距取 `wp:anchor@dist*`（`wrapSquare@dist*` 优先）或 VML `mso-wrap-distance-*`。布局时浮动对象在 `DrawLine` 处计算最终位置，并在所在页登记避让区（`square` 为矩形、`topAndBottom` 为整栏宽阻挡带，均按间距外扩）；段落逐行切分时按当前纵向带扣除遮挡矩形后取最宽空档作为行区间，空档窄于 24pt 或遇到上下型阻挡带时把行下推到阻挡物下边界之后（必要时自然触发换栏/换页）。`behindDoc="1"` 不参与避让；`tight`/`through` 的精确轮廓、表格单元格避让、锚点之前的上文回绕暂未实现。全部页面排版结束后统一绘制浮动对象并按层序合并指令：`behindDoc` 合并到页面指令最前（文字之下），其余按 `relativeHeight` 升序追加在正文之后（值大者在上、同层按文档顺序），因此文本框内的脚注引用也能先被脚注区收集 |
 | 超链接与书签 | `w:hyperlink` 的 `r:id` 解析为外部地址（仅 http/https/mailto 通过白名单）、`w:anchor` 解析为内部书签；`w:bookmarkStart` 在布局时记录所在页索引与行顶 PDF y；同一链接按行合并矩形，全部页面排完后生成 `PdfLinkAnnotation`，缺失书签目标记告警并跳过 |
 | 文本框 | `wps:txbx` + `w:txbxContent`（DrawingML）与 `v:textbox` + `w:txbxContent`（VML）都解析为 `TextBoxNode`，由布局引擎递归排版内部块级流（段落、表格、嵌套文本框）；内联文本框占用行宽与行高，浮动文本框按锚点绝对定位；填充/描边画矩形，`bodyPr`/`inset` 内边距生效，超出下边界截断并记告警 |
 | 脚注/尾注 | `footnotes.xml`/`endnotes.xml` 按 `w:id` 建注字典，`settings.xml` 的 `footnotePr`/`endnotePr` 读取 `numFmt`/`numStart`/`numRestart`；`w:footnoteReference`/`w:endnoteReference` 产出 `NoteReferenceNode`，布局前文档序预扫描分配连续编号并渲染为上标（65% 字号、基线抬高），注内 `w:footnoteRef`/`w:endnoteRef` 由 `NoteMarkerNode` 输出同编号上标；脚注登记到所在页，脚注区高度参与正文与表格行的分页扣减，页底画短分隔线并按引用顺序堆叠注文；尾注在文末另起新页并补页眉页脚；`separator`/`continuationSeparator` 特殊注不渲染 |
@@ -77,12 +77,13 @@ IR 类型全部为 `internal`，不暴露到公开 API。
 - 超链接与书签：外部链接写 `/A << /S /URI /URI (...) >>`，协议白名单 http/https/mailto（解析层与写入层双重校验，非法协议只保留文字）；内部链接写 `/Dest [page 0 R /XYZ x y null]`，同名书签以首次出现为准；跨行超链接按行拆成多个矩形；PDF 页面字典增加 `/Annots`。
 - `a:srcRect` 与 VML `cropleft/croptop/cropright/cropbottom` 裁剪：不改源图字节，内容流中放大完整图像并以目标矩形裁剪（`q x y w h re W n ... Q`）。
 - `mc:AlternateContent` 取 `mc:Choice` 优先：run 级（DrawingML vs VML）与段落级均有专项测试，Fallback 不重复渲染文字与图片。
-- 视觉回归：S1–S5、S7、S8 在 `tests/baselines/` 保存 150 DPI 基线 PNG 并逐页像素比对；S6 为 109 页长文档稳定性与全页光栅化用例。
+- 视觉回归：S1–S5、S7–S10 在 `tests/baselines/` 保存 150 DPI 基线 PNG 并逐页像素比对；S6 为 109 页长文档稳定性与全页光栅化用例。
 - 文本框与浮动对象（1.5）：DrawingML `wps:txbx` 与 VML `v:textbox` 递归布局内部段落/表格；`wp:anchor` 浮动文本框与浮动图片按页面/页边距/栏/字符/段落基准绝对定位，不占正文流；内联文本框按行内原子对象参与换行与行高；VML 长度单位（`72pt` 等）修正为正确换算；S7 为文本框与浮动对象视觉回归样本。
 - 脚注与尾注（1.6）：编号格式由 `NoteFormatter` 覆盖 decimal/decimalZero/lowerRoman/upperRoman/lowerLetter/upperLetter/chineseCounting/none；`numStart` 起始值生效，`numRestart` ≠ continuous 时记告警并按全文连续编号；页底脚注区按多条注累计高度预留，尾注另起一页；S8 为脚注尾注视觉回归样本。顺带修复表格单元格末行因严格浮点边界比较被误截断（分页判断加 0.01pt 容差）。
 - 分栏（1.7）：`SectionModel` 增 `ColumnCount`/`ColumnSpacing`/`ColumnSeparator`/`EqualColumns`/`ExplicitColumnWidths`，解析 `w:sectPr/w:cols`；`LayoutEngine` 用 `_columns`/`_columnIndex` 跟踪当前栏几何，`AdvanceFlow` 在溢出时先换同页下一栏、末栏排满再新建页面回到首栏，`ForceNewPage` 处理硬分页；段落、表格、浮动对象按当前栏排布，`w:sep` 每页画栏目竖线；`w:br type="column"` 新增 `BreakNode.ColumnBreak` 分支；同时修复「独占一段的分页符/段尾分页符不生效」的问题（带分隔符的行尾现在必然换页/换栏，段后间距不再叠加）。S9 为两栏 + 竖向分隔线 + 分栏符视觉回归样本。
+- 文字环绕与层序（1.8）：`AnchorPosition` 增 `WrapMode`/`WrapDistance*`/`BehindDoc`/`RelativeHeight`，`ContentParser.ParseAnchor` 解析 `wp:wrapNone`/`wrapSquare`/`wrapTight`/`wrapThrough`/`wrapTopAndBottom`、`wp:anchor@dist*`/`behindDoc`/`relativeHeight`，VML 解析 `mso-wrap-style`/`mso-wrap-distance-*`/`z-index`；`LayoutEngine.SplitLines` 的整段切分改为增量 `ParagraphLineBreaker`（`Next(availableWidth)` 逐行切分，规则与原实现一致），`LayoutParagraph` 每行先经 `ResolveWrapBand` 按已登记的页面避让区求可用水平区间（取最宽空档，整栏宽遮挡则下推行），被推至页底外时自然触发换栏/换页；`DrawLine` 将浮动对象改为 `QueueAnchoredPiece` 登记 `PendingFloat` 与 `WrapZone`，`FlushFloatingObjects` 在页面排完后按 `behindDoc` 置底、其余按 `relativeHeight` 升序合入指令流；文本框/页眉页脚/注区通过 `_suppressWrap` 与 `_renderingNotes` 屏蔽避让。S10 为文字环绕与层序视觉回归样本。
 
-**二期**：文字环绕（`wrapSquare/tight/through/topAndBottom`）与 `behindDoc` 层序、基础形状（非矩形几何与旋转）、不等宽分栏与分栏末页等高分栏（balance）、批注与修订策略、OMML 公式、目录重算、表格单元格内容跨页拆分、CFF/OTF 子集化（当前遇 CFF 明确抛错）、脚注/尾注编号重启规则与尾注定位（`w:endnotePr@pos`）。
+**二期**：基础形状（非矩形几何与旋转）、不等宽分栏与分栏末页等高分栏（balance）、批注与修订策略、OMML 公式、目录重算、表格单元格内容跨页拆分、CFF/OTF 子集化（当前遇 CFF 明确抛错）、脚注/尾注编号重启规则与尾注定位（`w:endnotePr@pos`）；文字环绕补强：`tight`/`through` 精确轮廓、表格单元格避让、锚点之前的上文回绕。
 
 **降级/占位**：OLE、图表、SmartArt、复杂渐变阴影、东亚禁则与标点压缩。
 

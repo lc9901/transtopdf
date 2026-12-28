@@ -54,6 +54,15 @@ internal sealed partial class LayoutEngine
     /// <summary>块级流当前所在的栏索引（0 起）。</summary>
     private int _columnIndex;
 
+    /// <summary>
+    /// 抑制文字环绕避让：文本框、表格单元格、页眉页脚与注区内部的排版不读取当前页的浮动对象避让区。
+    /// </summary>
+    private bool _suppressWrap;
+    /// <summary>本遍布局已发出过的去重告警（避免同类提示重复刷屏）。</summary>
+    private readonly HashSet<string> _warned = new(StringComparer.Ordinal);
+    /// <summary>浮动对象登记序号：同一层序（relativeHeight）内按文档顺序稳定绘制。</summary>
+    private int _floatSequence;
+
     public LayoutEngine(DocumentModel model, ConversionOptions options, FontResolver fonts)
     {
         _model = model;
@@ -95,6 +104,8 @@ internal sealed partial class LayoutEngine
         _currentPageIndex = 0;
         _fontCache.Clear();
         _warnings.Clear();
+        _warned.Clear();
+        _floatSequence = 0;
         _numbering = new NumberingFormatter(_model.Numbering);
         if (_model.Notes.FootnoteRestart != "continuous" || _model.Notes.EndnoteRestart != "continuous")
             _warnings.Add("脚注/尾注编号重启规则暂仅支持 continuous，已按全文连续编号。");
@@ -133,6 +144,9 @@ internal sealed partial class LayoutEngine
 
         if (_endnoteOrder.Count > 0)
             RenderEndnotes(_model.Sections[^1]);
+        // 浮动对象延后到整页排版结束后按层序绘制（behindDoc 在正文下方、其余按 relativeHeight 升序在上方）；
+        // 先于页底脚注区渲染，使浮动文本框内的脚注引用也能被脚注区收集。
+        FlushFloatingObjects();
         RenderPageFootnotes();
         FinalizeAnnotations();
     }
@@ -527,123 +541,165 @@ internal sealed partial class LayoutEngine
     private static double LineHeightMultiplier(ResolvedParagraph paragraph)
         => paragraph.LineSpacingExact || paragraph.LineSpacingAtLeast ? 1.0 : paragraph.LineSpacing;
 
+    /// <summary>
+    /// 按固定宽度把片段整体切分为行（脚注区高度测量、整段保持估算等不需要逐行动态宽度的场景）。
+    /// </summary>
     private List<LayoutLine> SplitLines(List<AtomicPiece> pieces, ResolvedParagraph paragraph,
         double availableWidth, double maxImageHeight = 700)
     {
         var lines = new List<LayoutLine>();
-        var current = new LayoutLine();
-        double x = 0;
-        double limit = Math.Max(10, availableWidth - paragraph.FirstLineIndent);
-        double lineHeight = 0;
-        double maxFontSize = paragraph.DefaultRun.FontSize;
-        bool isFirstLine = true;
-
-        void Flush(bool pageBreakAfter = false, bool columnBreakAfter = false)
+        var breaker = new ParagraphLineBreaker(pieces, paragraph, availableWidth, maxImageHeight);
+        while (!breaker.Finished)
         {
-            while (current.Items.Count > 0 && current.Items[^1].Piece.IsSpace)
-                current.Items.RemoveAt(current.Items.Count - 1);
-            current.Width = x;
-            current.Height = lineHeight > 0 ? lineHeight : paragraph.DefaultRun.FontSize * 1.2 * LineHeightMultiplier(paragraph);
-            current.MaxFontSize = maxFontSize;
-            current.PageBreakAfter = pageBreakAfter;
-            current.ColumnBreakAfter = columnBreakAfter;
-            lines.Add(current);
-            current = new LayoutLine();
-            x = 0;
-            lineHeight = 0;
-            maxFontSize = paragraph.DefaultRun.FontSize;
-            if (isFirstLine)
-            {
-                isFirstLine = false;
-                limit = Math.Max(10, availableWidth);
-            }
+            var line = breaker.Next(availableWidth);
+            if (line is null) break;
+            line.IsParagraphEnd = breaker.Finished;
+            lines.Add(line);
         }
-
-        foreach (var piece in pieces)
-        {
-            if (piece.IsPageBreak)
-            {
-                Flush(pageBreakAfter: true);
-                continue;
-            }
-            if (piece.IsColumnBreak)
-            {
-                Flush(columnBreakAfter: true);
-                continue;
-            }
-            if (piece.IsLineBreak)
-            {
-                Flush();
-                continue;
-            }
-            if (piece.IsSpace && current.Items.Count == 0)
-                continue;
-
-            // 浮动对象（wp:anchor 图片/文本框）脱离正文流：不占宽度、不影响换行与行高
-            if (piece.IsFloatingObject)
-            {
-                current.Items.Add((0, piece));
-                continue;
-            }
-
-            double pieceWidth = piece.IsTab ? Math.Max(0, NextTabStop(x, paragraph) - x) : piece.Width;
-            if (piece.Image is not null)
-            {
-                double maxW = Math.Max(10, availableWidth);
-                if (pieceWidth > maxW)
-                {
-                    double ratio = maxW / pieceWidth;
-                    piece.Width *= ratio;
-                    piece.ImageHeight *= ratio;
-                    pieceWidth = piece.Width;
-                }
-                if (piece.ImageHeight > maxImageHeight)
-                {
-                    double ratio = maxImageHeight / piece.ImageHeight;
-                    piece.Width *= ratio;
-                    piece.ImageHeight *= ratio;
-                    pieceWidth = piece.Width;
-                }
-            }
-            if (!piece.IsSpace && piece.Bookmark is null && x + pieceWidth > limit && current.Items.Count > 0)
-            {
-                Flush();
-                x = 0;
-                pieceWidth = piece.IsTab ? Math.Max(0, NextTabStop(0, paragraph)) : piece.Width;
-            }
-
-            if (piece.IsTab)
-            {
-                double nextTab = NextTabStop(x, paragraph);
-                current.Items.Add((nextTab - pieceWidth, piece));
-                x = nextTab;
-            }
-            else
-            {
-                current.Items.Add((x, piece));
-                x += pieceWidth;
-            }
-
-            double pieceHeight = piece.ImageHeight > 0
-                ? piece.ImageHeight
-                : piece.TextBox is not null
-                    ? piece.TextBoxHeight
-                    : RunDrawSize(piece.Run) * 1.2 * LineHeightMultiplier(paragraph);
-            lineHeight = Math.Max(lineHeight, pieceHeight);
-            maxFontSize = Math.Max(maxFontSize, RunDrawSize(piece.Run));
-            current.HasImage |= piece.Image is not null || piece.TextBox is not null;
-        }
-
-        if (current.Items.Count > 0)
-            Flush();
-        else if (lines.Count == 0)
-        {
-            current.Height = paragraph.DefaultRun.FontSize * 1.2 * LineHeightMultiplier(paragraph);
-            current.MaxFontSize = maxFontSize;
-            lines.Add(current);
-        }
-        lines[^1].IsParagraphEnd = true;
         return lines;
+    }
+
+    /// <summary>
+    /// 段落内联片段到行的增量切分器：每次 Next 按传入的行可用宽度切出下一行，
+    /// 使文字环绕场景能逐行动态收窄可用宽度。断行规则（空格丢弃、制表位、
+    /// 图片按最大宽度/高度等比缩放、分页符/分栏符/换行符独占行为）与原整段切分完全一致。
+    /// </summary>
+    private sealed class ParagraphLineBreaker
+    {
+        private readonly List<AtomicPiece> _pieces;
+        private readonly ResolvedParagraph _paragraph;
+        private readonly double _maxImageWidth;
+        private readonly double _maxImageHeight;
+        private int _index;
+        private bool _firstLine = true;
+        private bool _anyLine;
+
+        public ParagraphLineBreaker(List<AtomicPiece> pieces, ResolvedParagraph paragraph,
+            double maxImageWidth, double maxImageHeight)
+        {
+            _pieces = pieces;
+            _paragraph = paragraph;
+            _maxImageWidth = maxImageWidth;
+            _maxImageHeight = maxImageHeight;
+        }
+
+        /// <summary>全部片段已消费且无待输出的折行片段。</summary>
+        public bool Finished { get; private set; }
+
+        public LayoutLine? Next(double availableWidth)
+        {
+            if (Finished) return null;
+
+            double limit = Math.Max(10, availableWidth - (_firstLine ? _paragraph.FirstLineIndent : 0));
+            var line = new LayoutLine();
+            double x = 0;
+            double lineHeight = 0;
+            double maxFontSize = _paragraph.DefaultRun.FontSize;
+
+            LayoutLine Finish(bool pageBreakAfter = false, bool columnBreakAfter = false)
+            {
+                while (line.Items.Count > 0 && line.Items[^1].Piece.IsSpace)
+                    line.Items.RemoveAt(line.Items.Count - 1);
+                line.Width = x;
+                line.Height = lineHeight > 0
+                    ? lineHeight
+                    : _paragraph.DefaultRun.FontSize * 1.2 * LineHeightMultiplier(_paragraph);
+                line.MaxFontSize = maxFontSize;
+                line.PageBreakAfter = pageBreakAfter;
+                line.ColumnBreakAfter = columnBreakAfter;
+                if (_index >= _pieces.Count) Finished = true;
+                _firstLine = false;
+                _anyLine = true;
+                return line;
+            }
+
+            while (_index < _pieces.Count)
+            {
+                var piece = _pieces[_index];
+                if (piece.IsPageBreak)
+                {
+                    _index++;
+                    return Finish(pageBreakAfter: true);
+                }
+                if (piece.IsColumnBreak)
+                {
+                    _index++;
+                    return Finish(columnBreakAfter: true);
+                }
+                if (piece.IsLineBreak)
+                {
+                    _index++;
+                    return Finish();
+                }
+                if (piece.IsSpace && line.Items.Count == 0)
+                {
+                    _index++;
+                    continue;
+                }
+
+                // 浮动对象（wp:anchor 图片/文本框）脱离正文流：不占宽度、不影响换行与行高
+                if (piece.IsFloatingObject)
+                {
+                    line.Items.Add((0, piece));
+                    _index++;
+                    continue;
+                }
+
+                double pieceWidth = piece.IsTab ? Math.Max(0, NextTabStop(x, _paragraph) - x) : piece.Width;
+                if (piece.Image is not null)
+                {
+                    double maxW = Math.Max(10, _maxImageWidth);
+                    if (pieceWidth > maxW)
+                    {
+                        double ratio = maxW / pieceWidth;
+                        piece.Width *= ratio;
+                        piece.ImageHeight *= ratio;
+                        pieceWidth = piece.Width;
+                    }
+                    if (piece.ImageHeight > _maxImageHeight)
+                    {
+                        double ratio = _maxImageHeight / piece.ImageHeight;
+                        piece.Width *= ratio;
+                        piece.ImageHeight *= ratio;
+                        pieceWidth = piece.Width;
+                    }
+                }
+                if (!piece.IsSpace && piece.Bookmark is null && x + pieceWidth > limit && line.Items.Count > 0)
+                    return Finish();
+
+                if (piece.IsTab)
+                {
+                    double nextTab = NextTabStop(x, _paragraph);
+                    line.Items.Add((nextTab - pieceWidth, piece));
+                    x = nextTab;
+                }
+                else
+                {
+                    line.Items.Add((x, piece));
+                    x += pieceWidth;
+                }
+
+                double pieceHeight = piece.ImageHeight > 0
+                    ? piece.ImageHeight
+                    : piece.TextBox is not null
+                        ? piece.TextBoxHeight
+                        : RunDrawSize(piece.Run) * 1.2 * LineHeightMultiplier(_paragraph);
+                lineHeight = Math.Max(lineHeight, pieceHeight);
+                maxFontSize = Math.Max(maxFontSize, RunDrawSize(piece.Run));
+                line.HasImage |= piece.Image is not null || piece.TextBox is not null;
+                _index++;
+            }
+
+            // 片段耗尽：有未输出内容则输出最后一行；整段无任何行（空段落）时补一个空行
+            Finished = true;
+            if (line.Items.Count > 0 || !_anyLine)
+            {
+                _firstLine = false;
+                _anyLine = true;
+                return Finish();
+            }
+            return null;
+        }
     }
 
     private static double NextTabStop(double x, ResolvedParagraph paragraph)
@@ -672,34 +728,62 @@ internal sealed partial class LayoutEngine
 
         var pieces = ExpandInlines(paragraph.Inlines, resolved, prefix);
         double maxImageHeight = Math.Max(40, section.PageHeight - section.MarginTop - section.MarginBottom);
-        var lines = SplitLines(pieces, resolved, avail, maxImageHeight);
 
-        double totalHeight = lines.Sum(l => l.Height) + resolved.SpaceBefore + resolved.SpaceAfter;
         if (allowPageBreak && resolved.PageBreakBefore && topY > section.MarginTop + 0.1)
         {
             ForceNewPage();
             (contentLeft, contentWidth) = CurrentColumn;
+            avail = Math.Max(20, contentWidth - leftIndent - resolved.RightIndent);
             topY = section.MarginTop;
         }
-        else if (allowPageBreak && resolved.KeepLines && topY > section.MarginTop + 0.1 &&
-                 topY + totalHeight > contentBottom)
+        else if (allowPageBreak && resolved.KeepLines && topY > section.MarginTop + 0.1)
         {
-            // 整段保持：当前区域剩余高度不足时换到下一栏/页；段落本身高于整栏时按普通换行处理
-            AdvanceFlow(out contentLeft, out contentWidth);
-            topY = section.MarginTop;
+            // 整段保持：按满宽估算整段高度（含段前段后），当前区域剩余高度不足时换到下一栏/页；
+            // 段落本身高于整栏时按普通换行处理
+            var fullWidthLines = SplitLines(pieces, resolved, avail, maxImageHeight);
+            double totalHeight = fullWidthLines.Sum(l => l.Height) + resolved.SpaceBefore + resolved.SpaceAfter;
+            if (topY + totalHeight > contentBottom)
+            {
+                AdvanceFlow(out contentLeft, out contentWidth);
+                avail = Math.Max(20, contentWidth - leftIndent - resolved.RightIndent);
+                topY = section.MarginTop;
+            }
         }
 
         topY += resolved.SpaceBefore;
+        var breaker = new ParagraphLineBreaker(pieces, resolved, avail, maxImageHeight);
+        double estimateHeight = EstimateLineHeight(resolved);
+        int lineIndex = 0;
 
-        for (int li = 0; li < lines.Count; li++)
+        while (true)
         {
-            var line = lines[li];
-            bool hasFollowingLine = li + 1 < lines.Count;
+            // 1) 本行可用的水平区间：若当前纵向带与已登记的浮动对象避让区相交，
+            //    取扣除遮挡矩形后最宽的空档；空档过窄（整栏宽遮挡）时把 topY 下推到遮挡物下方重试
+            double bandLeft = contentLeft;
+            double bandWidth = contentWidth;
+            for (int guard = 0; guard < 64; guard++)
+            {
+                if (!WrapActive) break;
+                var band = ResolveWrapBand(topY, estimateHeight, contentLeft, contentWidth);
+                if (!band.Blocked) { bandLeft = band.Left; bandWidth = Math.Max(20, band.Right - band.Left); break; }
+                if (band.PushTop <= topY + 0.01) break;
+                topY = band.PushTop;
+            }
+
+            double lineAvail = Math.Max(20, bandWidth - leftIndent - resolved.RightIndent);
+            var line = breaker.Next(lineAvail);
+            if (line is null) break;
+            bool hasFollowingLine = !breaker.Finished;
 
             // 仅含分隔符的空行（独占一段的分页符/分栏符）：不占高度，直接切换到新栏/页
             if (line.Items.Count == 0 && (line.PageBreakAfter || line.ColumnBreakAfter))
             {
-                if (!allowPageBreak) continue;
+                if (!allowPageBreak)
+                {
+                    if (!hasFollowingLine) break;
+                    lineIndex++;
+                    continue;
+                }
                 if (line.ColumnBreakAfter)
                 {
                     AdvanceFlow(out contentLeft, out contentWidth);
@@ -711,6 +795,7 @@ internal sealed partial class LayoutEngine
                 }
                 topY = section.MarginTop;
                 if (!hasFollowingLine) return topY;
+                lineIndex++;
                 continue;
             }
 
@@ -732,28 +817,31 @@ internal sealed partial class LayoutEngine
                 }
                 if (topY > section.MarginTop + 0.1)
                 {
-                    // 纵向溢出：多栏节先换到同页下一栏，末栏排满才换页
+                    // 纵向溢出：多栏节先换到同页下一栏，末栏排满才换页；新栏/新页按满栏宽落位
                     AdvanceFlow(out contentLeft, out contentWidth);
                     topY = section.MarginTop;
                     addedNotes = MeasureAddedNoteHeight(line);
+                    bandLeft = contentLeft;
+                    bandWidth = contentWidth;
                 }
                 if (topY + lineHeight > contentBottom - CurrentPage.NoteHeight - addedNotes + 0.01)
                     _warnings.Add("脚注区域超出页面可用高度，已允许超出下边界。");
             }
 
-            double lineX = contentLeft + leftIndent + (li == 0 ? resolved.FirstLineIndent : 0);
-            double remaining = Math.Max(0, contentWidth - leftIndent - resolved.RightIndent - line.Width);
+            double lineX = bandLeft + leftIndent + (lineIndex == 0 ? resolved.FirstLineIndent : 0);
+            double remaining = Math.Max(0, bandWidth - leftIndent - resolved.RightIndent - line.Width);
             double alignmentOffset = resolved.Alignment switch
             {
                 ParagraphAlignment.Center => remaining / 2,
                 ParagraphAlignment.Right => remaining,
                 _ => 0,
             };
-            if (li == 0 && !string.IsNullOrEmpty(prefix))
+            if (lineIndex == 0 && !string.IsNullOrEmpty(prefix))
                 alignmentOffset = 0;
 
             DrawLine(line, lineX + alignmentOffset, topY, lineHeight, section);
             topY += lineHeight;
+            lineIndex++;
 
             // 分隔符始终生效：段落以分页符/分栏符结束时，后续块直接落在新页/新栏顶部，不再叠加段后间距
             if (allowPageBreak && line.ColumnBreakAfter)
@@ -773,6 +861,17 @@ internal sealed partial class LayoutEngine
         }
 
         return topY + resolved.SpaceAfter;
+    }
+
+    /// <summary>行高估算：仅用于环绕时判断当前行纵向带是否与浮动对象避让区相交。</summary>
+    private static double EstimateLineHeight(ResolvedParagraph resolved)
+    {
+        double natural = resolved.DefaultRun.FontSize * 1.2 * LineHeightMultiplier(resolved);
+        return resolved.LineSpacingExact
+            ? Math.Max(1, resolved.LineSpacing)
+            : resolved.LineSpacingAtLeast
+                ? Math.Max(natural, resolved.LineSpacing)
+                : natural;
     }
 
     private void DrawLine(LayoutLine line, double startX, double topY, double lineHeight, SectionModel section)
@@ -850,7 +949,7 @@ internal sealed partial class LayoutEngine
             if (piece.IsFloatingObject)
             {
                 Flush();
-                RenderAnchoredPiece(piece, startX, topY, section);
+                QueueAnchoredPiece(piece, startX, topY, section);
                 continue;
             }
             TrackLink(piece, x, x + piece.Width);
@@ -923,22 +1022,250 @@ internal sealed partial class LayoutEngine
 
     // ---------------- 浮动对象与文本框 ----------------
 
-    /// <summary>按锚点绝对定位绘制浮动图片或文本框（当前不实现文字环绕，仅按偏移叠加）。</summary>
-    private void RenderAnchoredPiece(AtomicPiece piece, double lineLeft, double lineTop, SectionModel section)
+    /// <summary>文字环绕避让区类型：Square 为四周型矩形；TopAndBottom 为上下型（整栏宽，文字只在其上下）。</summary>
+    private enum WrapZoneKind { Square, TopAndBottom }
+
+    /// <summary>页面上的文字环绕避让区（页面绝对坐标，top 坐标系）。</summary>
+    private sealed record WrapZone(WrapZoneKind Kind, double Left, double Right, double Top, double Bottom);
+
+    /// <summary>已定位、等待整页排版结束后按层序绘制的浮动对象。</summary>
+    private sealed class PendingFloat
     {
+        public int RelativeHeight;
+        public int Sequence;
+        public bool BehindDoc;
+        public double Left, Top, Width, Height;
+        public PdfImageSource? Image;
+        public ImageCrop? Crop;
+        public TextBoxNode? TextBox;
+        public SectionModel Section = null!;
+        public List<DrawCommand>? Commands;
+    }
+
+    /// <summary>环绕避让区解算结果：Blocked 时表示当前纵向带无足够宽空档，需把行下推到 PushTop。</summary>
+    private readonly record struct WrapBand(double Left, double Right, bool Blocked, double PushTop);
+
+    /// <summary>当前段落排版是否读取浮动对象避让区（仅正文主流程启用）。</summary>
+    private bool WrapActive => !_suppressWrap && !_renderingNotes && CurrentPage.WrapZones.Count > 0;
+
+    /// <summary>
+    /// 核对锚点绝对位置后登记浮动对象：按环绕模式在当前页登记文字避让区，
+    /// 实际绘制延后到整页排版结束（FlushFloatingObjects），以便按 behindDoc 与 relativeHeight 决定层序。
+    /// </summary>
+    private void QueueAnchoredPiece(AtomicPiece piece, double lineLeft, double lineTop, SectionModel section)
+    {
+        double width;
+        double height;
         if (piece.TextBox is not null)
         {
-            var box = piece.TextBox;
-            var (left, top) = ResolveAnchorPosition(piece.Anchor, section, lineLeft, lineTop, box.Width, box.Height);
-            RenderTextBox(box, left, top, section);
+            width = piece.TextBox.Width;
+            height = piece.TextBox.Height;
         }
         else if (piece.Image is not null)
         {
-            var (left, top) = ResolveAnchorPosition(piece.Anchor, section, lineLeft, lineTop,
-                piece.Width, piece.ImageHeight);
+            width = piece.Width;
+            height = piece.ImageHeight;
+        }
+        else return;
+
+        var anchor = piece.Anchor;
+        var (left, top) = ResolveAnchorPosition(anchor, section, lineLeft, lineTop, width, height);
+        bool behindDoc = anchor?.BehindDoc ?? false;
+        // 置于文字下方的对象不参与文字避让（Word 中 behindDoc 通常与 wrapNone 搭配）
+        if (!behindDoc && !_suppressWrap)
+            RegisterWrapZone(anchor, left, top, width, height);
+
+        CurrentPage.Floats.Add(new PendingFloat
+        {
+            RelativeHeight = anchor?.RelativeHeight ?? 0,
+            Sequence = _floatSequence++,
+            BehindDoc = behindDoc,
+            Left = left,
+            Top = top,
+            Width = width,
+            Height = height,
+            Image = piece.Image,
+            Crop = piece.ImageCrop,
+            TextBox = piece.TextBox,
+            Section = section,
+        });
+    }
+
+    /// <summary>
+    /// 按锚点声明的环绕方式登记避让区：square 为矩形（四周型；tight/through 按其外接矩形近似并告警一次），
+    /// topAndBottom 为整页宽的上下型阻挡带；避让区按 dist* 环绕间距向外扩展。
+    /// </summary>
+    private void RegisterWrapZone(AnchorPosition? anchor, double left, double top, double width, double height)
+    {
+        if (anchor is null) return;
+        string mode = (anchor.WrapMode ?? "none").Trim().ToLowerInvariant();
+        if (mode is "none" or "") return;
+        if (mode is "tight" or "through")
+        {
+            WarnOnce("紧密型/穿越型文字环绕已按矩形（四周型）近似处理。");
+            mode = "square";
+        }
+        double dl = Math.Max(0, anchor.WrapDistanceLeft);
+        double dt = Math.Max(0, anchor.WrapDistanceTop);
+        double dr = Math.Max(0, anchor.WrapDistanceRight);
+        double db = Math.Max(0, anchor.WrapDistanceBottom);
+        var page = CurrentPage;
+        if (mode == "topandbottom")
+            page.WrapZones.Add(new WrapZone(WrapZoneKind.TopAndBottom, 0, page.Width, top - dt, top + height + db));
+        else if (mode == "square")
+            page.WrapZones.Add(new WrapZone(WrapZoneKind.Square, left - dl, left + width + dr, top - dt, top + height + db));
+    }
+
+    private void WarnOnce(string message)
+    {
+        if (_warned.Add(message))
+            _warnings.Add(message);
+    }
+
+    /// <summary>
+    /// 计算给定纵向带（topY 起 estimateHeight 高）在当前栏内可用的水平区间：
+    /// 扣除与该纵向带相交的矩形避让区后取最宽空档；上下型避让区或剩余空档窄于阈值时返回 Blocked 与下推位置。
+    /// </summary>
+    private WrapBand ResolveWrapBand(double topY, double estimateHeight, double columnLeft, double columnWidth)
+    {
+        double fullLeft = columnLeft;
+        double fullRight = columnLeft + columnWidth;
+        var zones = CurrentPage.WrapZones;
+        if (zones.Count == 0) return new WrapBand(fullLeft, fullRight, false, 0);
+
+        double probeTop = topY;
+        double probeBottom = topY + Math.Max(4, estimateHeight);
+        double pushTop = double.NaN;
+        var blocked = new List<(double L, double R)>();
+        foreach (var zone in zones)
+        {
+            if (zone.Right <= fullLeft + 0.01 || zone.Left >= fullRight - 0.01) continue;
+            if (zone.Bottom <= probeTop + 0.01 || zone.Top >= probeBottom - 0.01) continue;
+            if (zone.Kind == WrapZoneKind.TopAndBottom)
+            {
+                pushTop = double.IsNaN(pushTop) ? zone.Bottom : Math.Max(pushTop, zone.Bottom);
+                continue;
+            }
+            double l = Math.Clamp(zone.Left, fullLeft, fullRight);
+            double r = Math.Clamp(zone.Right, fullLeft, fullRight);
+            if (r > l + 0.01) blocked.Add((l, r));
+        }
+        if (!double.IsNaN(pushTop))
+            return new WrapBand(fullLeft, fullRight, true, pushTop);
+        if (blocked.Count == 0)
+            return new WrapBand(fullLeft, fullRight, false, 0);
+
+        blocked.Sort((a, b) => a.L.CompareTo(b.L));
+        double bestLeft = fullLeft, bestRight = fullLeft, bestWidth = -1;
+        double cursor = fullLeft;
+        foreach (var (l, r) in blocked)
+        {
+            if (l > cursor + 0.01)
+            {
+                double gap = l - cursor;
+                if (gap > bestWidth) { bestWidth = gap; bestLeft = cursor; bestRight = l; }
+            }
+            if (r > cursor) cursor = r;
+        }
+        if (fullRight > cursor + 0.01 && fullRight - cursor > bestWidth)
+        {
+            bestWidth = fullRight - cursor;
+            bestLeft = cursor;
+            bestRight = fullRight;
+        }
+
+        const double minBandWidth = 24;
+        if (bestWidth >= minBandWidth)
+            return new WrapBand(bestLeft, bestRight, false, 0);
+
+        // 剩余空档过窄：视为整栏被遮挡，把行下推到所有相交阻挡物的下边界之后
+        double bottom = double.NaN;
+        foreach (var zone in zones)
+        {
+            if (zone.Right <= fullLeft + 0.01 || zone.Left >= fullRight - 0.01) continue;
+            if (zone.Bottom <= probeTop + 0.01 || zone.Top >= probeBottom - 0.01) continue;
+            bottom = double.IsNaN(bottom) ? zone.Bottom : Math.Max(bottom, zone.Bottom);
+        }
+        if (double.IsNaN(bottom)) bottom = probeBottom;
+        return new WrapBand(fullLeft, fullRight, true, bottom);
+    }
+
+    /// <summary>
+    /// 整页排版结束后绘制浮动对象，并按层序合并到页面指令流：
+    /// behindDoc 对象合并到最前（在正文下方），其余对象按 relativeHeight 升序追加在正文之后（值大者在上），
+    /// 同层按文档出现顺序稳定排序。
+    /// </summary>
+    private void FlushFloatingObjects()
+    {
+        var savedPages = _pages;
+        int savedPageIndex = _currentPageIndex;
+        int savedPageNumber = _currentPageNumber;
+        var savedColumns = _columns;
+        int savedColumnIndex = _columnIndex;
+        bool savedSuppressWrap = _suppressWrap;
+        bool savedSuppressNotes = _suppressNotes;
+        bool savedRenderingNotes = _renderingNotes;
+        try
+        {
+            _suppressWrap = true;
+            for (int p = 0; p < savedPages.Count; p++)
+            {
+                var page = savedPages[p];
+                if (page.Floats.Count == 0) continue;
+                _pages = new List<PageBuilder> { page };
+                _currentPageIndex = p;
+                _currentPageNumber = _pageNumbers[p];
+
+                var original = page.Commands;
+                var behind = new List<PendingFloat>();
+                var front = new List<PendingFloat>();
+                // 渲染文本框内部可能再登记嵌套浮动对象，按索引遍历以覆盖追加项
+                for (int i = 0; i < page.Floats.Count; i++)
+                {
+                    var pending = page.Floats[i];
+                    page.Commands = new List<DrawCommand>();
+                    RenderPendingFloat(pending);
+                    pending.Commands = page.Commands;
+                    (pending.BehindDoc ? behind : front).Add(pending);
+                }
+                page.Commands = original;
+
+                int total = original.Count;
+                foreach (var f in page.Floats) total += f.Commands?.Count ?? 0;
+                var merged = new List<DrawCommand>(total);
+                foreach (var f in behind.OrderBy(f => f.RelativeHeight).ThenBy(f => f.Sequence))
+                    if (f.Commands is not null) merged.AddRange(f.Commands);
+                merged.AddRange(original);
+                foreach (var f in front.OrderBy(f => f.RelativeHeight).ThenBy(f => f.Sequence))
+                    if (f.Commands is not null) merged.AddRange(f.Commands);
+                page.Commands = merged;
+                page.Floats.Clear();
+            }
+        }
+        finally
+        {
+            _pages = savedPages;
+            _currentPageIndex = savedPageIndex;
+            _currentPageNumber = savedPageNumber;
+            _columns = savedColumns;
+            _columnIndex = savedColumnIndex;
+            _suppressWrap = savedSuppressWrap;
+            _suppressNotes = savedSuppressNotes;
+            _renderingNotes = savedRenderingNotes;
+        }
+    }
+
+    private void RenderPendingFloat(PendingFloat pending)
+    {
+        if (pending.TextBox is not null)
+        {
+            RenderTextBox(pending.TextBox, pending.Left, pending.Top, pending.Section);
+        }
+        else if (pending.Image is not null)
+        {
             CurrentPage.Commands.Add(new DrawImageCommand(
-                left, CurrentPage.Height - (top + piece.ImageHeight),
-                piece.Width, piece.ImageHeight, piece.Image, piece.ImageCrop));
+                pending.Left, CurrentPage.Height - (pending.Top + pending.Height),
+                pending.Width, pending.Height, pending.Image, pending.Crop));
         }
     }
 
@@ -960,18 +1287,28 @@ internal sealed partial class LayoutEngine
         double innerWidth = Math.Max(10, box.Width - box.InsetLeft - box.InsetRight);
         double innerBottom = top + box.Height - box.InsetBottom;
         double y = top + box.InsetTop;
-        foreach (var block in box.Blocks)
+        // 文本框内部是独立排版区域：不受页面级浮动对象避让区影响
+        bool savedSuppressWrap = _suppressWrap;
+        _suppressWrap = true;
+        try
         {
-            if (y >= innerBottom - 0.01) break;
-            switch (block)
+            foreach (var block in box.Blocks)
             {
-                case ParagraphNode paragraph:
-                    y = LayoutParagraph(paragraph, innerLeft, innerWidth, y, innerBottom, section, allowPageBreak: false);
-                    break;
-                case TableNode table:
-                    y = LayoutTable(table, innerLeft, innerWidth, y, innerBottom, section, allowPageBreak: false);
-                    break;
+                if (y >= innerBottom - 0.01) break;
+                switch (block)
+                {
+                    case ParagraphNode paragraph:
+                        y = LayoutParagraph(paragraph, innerLeft, innerWidth, y, innerBottom, section, allowPageBreak: false);
+                        break;
+                    case TableNode table:
+                        y = LayoutTable(table, innerLeft, innerWidth, y, innerBottom, section, allowPageBreak: false);
+                        break;
+                }
             }
+        }
+        finally
+        {
+            _suppressWrap = savedSuppressWrap;
         }
     }
 
@@ -1105,9 +1442,12 @@ internal sealed partial class LayoutEngine
         int savedPageNumber = _currentPageNumber;
         int savedTotalPages = _knownTotalPages;
         bool savedSuppressNotes = _suppressNotes;
+        bool savedSuppressWrap = _suppressWrap;
         try
         {
             _suppressNotes = true;
+            // 页眉页脚不参与正文浮动对象的文字环绕
+            _suppressWrap = true;
             // 页眉页脚始终按整页内容宽度排布，不继承节的栏数
             double headerFooterLeft = section.MarginLeft + section.Gutter;
             double headerFooterWidth = Math.Max(20, section.PageWidth - section.MarginLeft - section.MarginRight);
@@ -1163,6 +1503,7 @@ internal sealed partial class LayoutEngine
             _currentPageIndex = savedPageIndex;
             _knownTotalPages = savedTotalPages;
             _suppressNotes = savedSuppressNotes;
+            _suppressWrap = savedSuppressWrap;
         }
     }
 
@@ -1491,12 +1832,16 @@ internal sealed partial class LayoutEngine
         public double ContentLeft { get; }
         public double ContentWidth { get; }
         public double ContentBottom { get; }
-        public List<DrawCommand> Commands { get; } = new();
+        public List<DrawCommand> Commands { get; set; } = new();
         public List<PendingLink> Links { get; } = new();
         /// <summary>本页脚注区登记的注（按引用出现顺序）。</summary>
         public List<PageNote> Notes { get; } = new();
         /// <summary>本页脚注区当前预留高度（含分隔线留白），用于正文分页与行落点限制。</summary>
         public double NoteHeight { get; set; }
+        /// <summary>本页已登记的浮动对象文字环绕避让区。</summary>
+        public List<WrapZone> WrapZones { get; } = new();
+        /// <summary>本页已登记的浮动对象（延迟到整页排版结束后按层序绘制）。</summary>
+        public List<PendingFloat> Floats { get; } = new();
 
         public PageBuilder(double width, double height, double contentLeft, double contentWidth, double contentBottom)
         {

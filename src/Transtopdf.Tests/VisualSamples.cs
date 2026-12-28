@@ -9,7 +9,7 @@ using Wp = DocumentFormat.OpenXml.Drawing.Wordprocessing;
 namespace Transtopdf.Tests;
 
 /// <summary>
-/// S1–S9 合成验收样本（OpenXml SDK 构造，确定性内容，用于视觉回归基线与端到端回归）。
+/// S1–S10 合成验收样本（OpenXml SDK 构造，确定性内容，用于视觉回归基线与端到端回归）。
 /// 与真实 Word 样本相比结构等价但更可控；真实样本到位后可替换 Build 实现而无需改基线比对逻辑。
 /// </summary>
 internal static class VisualSamples
@@ -25,6 +25,7 @@ internal static class VisualSamples
         "S7" => BuildS7TextBoxes(),
         "S8" => BuildS8Footnotes(),
         "S9" => BuildS9Columns(),
+        "S10" => BuildS10WrapAndLayers(),
         _ => throw new ArgumentOutOfRangeException(nameof(sampleId), sampleId, "未知样本编号。"),
     };
 
@@ -548,5 +549,82 @@ internal static class VisualSamples
 
         return RawDocx.Build(sb.ToString(),
             sectionPropsXml: "<w:cols w:num=\"2\" w:space=\"720\" w:sep=\"1\"/>");
+    }
+
+    // ---------------- S10：文字环绕与层序 ----------------
+
+    private static MemoryStream BuildS10WrapAndLayers()
+    {
+        static string Emu(double pt) => (pt * 12700.0).ToString("F0", System.Globalization.CultureInfo.InvariantCulture);
+
+        static string Box(double x, double y, double w, double h, string wrapXml, string fill,
+            string label, bool behindDoc = false, int relativeHeight = 1)
+        {
+            return "<w:r><w:drawing>" +
+                $"<wp:anchor distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\" simplePos=\"0\" relativeHeight=\"{relativeHeight}\" " +
+                $"behindDoc=\"{(behindDoc ? 1 : 0)}\" locked=\"0\" layoutInCell=\"1\" allowOverlap=\"1\">" +
+                "<wp:simplePos x=\"0\" y=\"0\"/>" +
+                $"<wp:positionH relativeFrom=\"page\"><wp:posOffset>{Emu(x)}</wp:posOffset></wp:positionH>" +
+                $"<wp:positionV relativeFrom=\"page\"><wp:posOffset>{Emu(y)}</wp:posOffset></wp:positionV>" +
+                $"<wp:extent cx=\"{Emu(w)}\" cy=\"{Emu(h)}\"/>" +
+                wrapXml +
+                "<wp:docPr id=\"1\" name=\"S10Box\"/>" +
+                "<a:graphic><a:graphicData uri=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\">" +
+                "<wps:wsp><wps:cNvSpPr txBox=\"1\"/>" +
+                $"<wps:spPr><a:solidFill><a:srgbClr val=\"{fill}\"/></a:solidFill>" +
+                "<a:ln w=\"12700\"><a:solidFill><a:srgbClr val=\"4472C4\"/></a:solidFill></a:ln></wps:spPr>" +
+                "<wps:txbx><w:txbxContent>" +
+                // behindDoc 底纹框：标签段落前置若干空段，使标签落在底纹框下部，避免与上层正文示范文字混叠
+                (behindDoc ? string.Concat(Enumerable.Repeat("<w:p/>", 6)) : "") +
+                "<w:p><w:r><w:rPr><w:rFonts w:eastAsia=\"SimHei\"/><w:sz w:val=\"18\"/></w:rPr>" +
+                $"<w:t>{label}</w:t></w:r></w:p></w:txbxContent></wps:txbx>" +
+                "<wps:bodyPr lIns=\"45720\" tIns=\"22860\" rIns=\"45720\" bIns=\"22860\"/></wps:wsp>" +
+                "</a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>";
+        }
+
+        static string Para(string text, string extraPPr = "", string extraRPr = "")
+            => "<w:p><w:pPr><w:spacing w:line=\"300\" w:lineRule=\"auto\" w:after=\"80\"/>" + extraPPr + "</w:pPr>" +
+               "<w:r><w:rPr><w:rFonts w:eastAsia=\"SimHei\"/>" + extraRPr + "</w:rPr>" +
+               $"<w:t xml:space=\"preserve\">{text}</w:t></w:r></w:p>";
+
+        static string Repeat(string unit, int times)
+        {
+            var sb = new StringBuilder();
+            for (int i = 0; i < times; i++) sb.Append(unit);
+            return sb.ToString();
+        }
+
+        var body = new StringBuilder();
+        body.Append(Para("综合验收样本十：文字环绕与层序", "<w:jc w:val=\"center\"/>", "<w:b/><w:sz w:val=\"30\"/>"));
+        body.Append(Para("本样本在同一页上演示四周型环绕、上下型环绕、置于文字下方的底纹框（behindDoc）以及多个浮动文本框按 relativeHeight 叠放的层序效果。"));
+        body.Append("<w:p><w:pPr><w:spacing w:line=\"300\" w:lineRule=\"auto\" w:after=\"80\"/></w:pPr>" +
+                    "<w:r><w:rPr><w:rFonts w:eastAsia=\"SimHei\"/><w:b/></w:rPr><w:t>右侧环绕锚点段：</w:t></w:r>" +
+                    Box(380, 130, 120, 90, "<wp:wrapSquare wrapText=\"bothSides\"/>", "FFF2CC", "四周型环绕（右侧）") +
+                    "</w:p>");
+        for (int i = 1; i <= 3; i++)
+            body.Append(Para($"第{i}段：" + Repeat("环绕正文在避让区左侧逐行折转，行宽收窄至对象左沿，离开对象纵向范围后恢复整栏宽度继续排版。", 1)));
+        body.Append("<w:p><w:pPr><w:spacing w:line=\"300\" w:lineRule=\"auto\" w:after=\"80\"/></w:pPr>" +
+                    "<w:r><w:rPr><w:rFonts w:eastAsia=\"SimHei\"/><w:b/></w:rPr><w:t>上下型环绕锚点段：</w:t></w:r>" +
+                    Box(72, 330, 150, 50, "<wp:wrapTopAndBottom/>", "E2EFDA", "上下型环绕") +
+                    "</w:p>");
+        body.Append(Para("后续段落继续推进页面流，为下方的底纹框与叠放对象腾出纵向空间，使各浮动对象的定位基准保持可读。"));
+        body.Append(Para("上下型对象之后的正文被整体下推到对象下边界之下，然后恢复整栏宽度继续排版，不会与对象重叠。"));
+        body.Append("<w:p><w:pPr><w:spacing w:line=\"300\" w:lineRule=\"auto\" w:after=\"80\"/></w:pPr>" +
+                    "<w:r><w:rPr><w:rFonts w:eastAsia=\"SimHei\"/><w:b/></w:rPr><w:t>底纹层锚点段：</w:t></w:r>" +
+                    Box(72, 500, 320, 110, "<wp:wrapNone/>", "EFEFEF", "底纹框：behindDoc 置于文字下方", behindDoc: true, relativeHeight: 0) +
+                    "</w:p>");
+        body.Append(Para("这两段正文压在 behindDoc 底纹框之上绘制：因为底纹框合并到页面指令流最前，文字在上层清晰可见，底纹只作为背景填充。"));
+        body.Append(Para("层序按 relativeHeight 升序绘制：先绘制的对象在下层，后绘制的对象覆盖其上，与文档中出现的先后顺序无关。"));
+        body.Append("<w:p><w:pPr><w:spacing w:line=\"300\" w:lineRule=\"auto\" w:after=\"80\"/></w:pPr>" +
+                    "<w:r><w:rPr><w:rFonts w:eastAsia=\"SimHei\"/><w:b/></w:rPr><w:t>叠放锚点一：</w:t></w:r>" +
+                    Box(300, 650, 160, 85, "<wp:wrapNone/>", "FDE9D9", "上层（relativeHeight=4）", relativeHeight: 4) +
+                    "</w:p>");
+        body.Append("<w:p><w:pPr><w:spacing w:line=\"300\" w:lineRule=\"auto\" w:after=\"80\"/></w:pPr>" +
+                    "<w:r><w:rPr><w:rFonts w:eastAsia=\"SimHei\"/><w:b/></w:rPr><w:t>叠放锚点二：</w:t></w:r>" +
+                    Box(260, 675, 160, 85, "<wp:wrapNone/>", "DDEBF7", "下层（relativeHeight=2）", relativeHeight: 2) +
+                    "</w:p>");
+        body.Append(Para("样本十结束：四周型与上下型环绕、behindDoc 层与 relativeHeight 叠放均已生效。"));
+
+        return RawDocx.Build(body.ToString());
     }
 }

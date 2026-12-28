@@ -83,10 +83,19 @@ internal sealed record FieldNode(string Instruction, List<InlineNode> CachedResu
 /// 浮动对象锚点定位（wp:anchor 的 positionH/positionV 或 VML 的 margin-left/top 与相对基准）。
 /// From 为基准名（page/margin/column/character/paragraph/line），Offset 为相对基准的偏移（pt）；
 /// Align 非空时（left/center/right/top/bottom/inside/outside）按对齐规则忽略 Offset。
+/// WrapMode 为文字环绕方式（none/square/tight/through/topAndBottom，后两者在布局层按 square 矩形近似）；
+/// WrapDistance* 为对象与环绕文字之间的四侧间距（pt，来自 wp:anchor@distX 或 wrapSquare@distX）；
+/// BehindDoc 对应 wp:anchor@behindDoc（置于文字下方，不参与文字避让）；
+/// RelativeHeight 对应 wp:anchor@relativeHeight，仅为建议高度，实际用作同页浮动对象的绘制层序（值大者在上）。
 /// </summary>
 internal sealed record AnchorPosition(
     string? HorizontalFrom, double HorizontalOffset, string? HorizontalAlign,
-    string? VerticalFrom, double VerticalOffset, string? VerticalAlign);
+    string? VerticalFrom, double VerticalOffset, string? VerticalAlign,
+    string WrapMode = "none",
+    double WrapDistanceLeft = 0, double WrapDistanceTop = 0,
+    double WrapDistanceRight = 0, double WrapDistanceBottom = 0,
+    bool BehindDoc = false,
+    int RelativeHeight = 0);
 
 /// <summary>
 /// 文本框（DrawingML wps:txbx / VML v:textbox）：尺寸、内边距与填充描边已换算为 pt，

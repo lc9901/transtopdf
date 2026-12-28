@@ -35,7 +35,7 @@
 | 制表符/符号 | `w:tab`、`w:sym`、`w:br`、`w:noBreakHyphen` | `w:tabs` 决定落点，目录前导点依赖制表位 |
 | 超链接/书签 | `w:hyperlink`、`w:bookmarkStart/End` | 输出 PDF 链接注释；内部 `w:anchor` 映射到书签目标 |
 | 域与目录 | `w:fldChar` / `w:instrText` / `w:fldSimple` / `w:sdt` | **优先渲染域缓存结果**（见第 3 节） |
-| 内嵌/浮动图 | `w:drawing`（`wp:inline` / `wp:anchor`）、`w:pict`（VML） | `wp:extent`、`a:srcRect`、`wp:effectExtent` 决定目标矩形；`wp:anchor` 的 `positionH`/`positionV` 决定绝对位置（1.5 已实现，文字环绕未做） |
+| 内嵌/浮动图 | `w:drawing`（`wp:inline` / `wp:anchor`）、`w:pict`（VML） | `wp:extent`、`a:srcRect`、`wp:effectExtent` 决定目标矩形；`wp:anchor` 的 `positionH`/`positionV` 决定绝对位置，`wp:wrapSquare`/`wp:wrapTopAndBottom`/`wp:wrapTight`/`wp:wrapThrough`、`dist*` 与 `behindDoc`/`relativeHeight` 决定环绕与层序（1.5 定位、1.8 环绕与层序已实现；`tight`/`through` 按矩形近似） |
 | 文本框 | `wps:txbx` → `w:txbxContent`、`v:textbox` | 内部是完整段落流甚至表格，必须递归进布局引擎（1.5 已实现） |
 | 脚注尾注 | `footnotes.xml` / `endnotes.xml` + `w:footnoteReference` / `w:endnoteReference` | 上标编号 + 页底脚注区预留 + 文末尾注页（1.6 已实现）；`numRestart` 非 continuous 记告警 |
 | 批注/修订 | `comments.xml`、`w:ins` / `w:del` | 二期；默认接受修订、不渲染批注，策略须可配置 |
@@ -56,7 +56,7 @@
 
 ## 5. 阶段分级（与 `rules.md` 第 0 节一致）
 
-- **阶段 1 必做**：段落与样式、编号列表、表格（合并/跨页表头/行不拆）、节与页面、页眉页脚页码、分页控制、超链接/书签、内嵌图片（JPEG/PNG）、域缓存与目录缓存、`mc:AlternateContent` 去重；2026-12-27 起 1.5 已补文本框（DrawingML + VML）与 `wp:anchor` 绝对定位，1.6 已补脚注尾注（`footnotes.xml`/`endnotes.xml` 解析、编号格式、页底脚注区与文末尾注页）；2026-12-28 起 1.7 已补等宽分栏（`w:cols` 栏数与栏间距、`w:sep` 竖向分隔线、`w:br type="column"` 分栏符、栏满换栏/末栏换页）。
-- **DOCX 二期**：文字环绕（`wrapSquare/tight`）与 `behindDoc` 层序、基础形状、不等宽分栏与末页等高分栏（balance）、批注/修订、OMML 公式、目录重算、脚注编号重启规则与尾注定位。
+- **阶段 1 必做**：段落与样式、编号列表、表格（合并/跨页表头/行不拆）、节与页面、页眉页脚页码、分页控制、超链接/书签、内嵌图片（JPEG/PNG）、域缓存与目录缓存、`mc:AlternateContent` 去重；2026-12-27 起 1.5 已补文本框（DrawingML + VML）与 `wp:anchor` 绝对定位，1.6 已补脚注尾注（`footnotes.xml`/`endnotes.xml` 解析、编号格式、页底脚注区与文末尾注页）；2026-12-28 起 1.7 已补等宽分栏（`w:cols` 栏数与栏间距、`w:sep` 竖向分隔线、`w:br type="column"` 分栏符、栏满换栏/末栏换页），同日 1.8 已补文字环绕（`wrapSquare/topAndBottom`、`wrapTight/through` 矩形近似、VML `mso-wrap-style`）与层序（`behindDoc` 置底、`relativeHeight` 升序叠放）。
+- **DOCX 二期**：基础形状、不等宽分栏与末页等高分栏（balance）、批注/修订、OMML 公式、目录重算、脚注编号重启规则与尾注定位；文字环绕补强（多边形/图片轮廓精确避让、表格单元格避让、锚点之前的上文回绕）。
 - **降级/占位**：OLE、图表、SmartArt、复杂渐变阴影、东亚禁则与标点压缩。
 - **明确不做**：ActiveX、宏、外部数据连接。
