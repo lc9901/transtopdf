@@ -24,15 +24,21 @@ internal static class RawDocx
         "xmlns:w10=\"urn:schemas-microsoft-com:office:word\" " +
         "xmlns:wp14=\"http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing\"";
 
+    /// <summary>
+    /// 构造最小包。sectionPropsXml 为追加到末尾 w:sectPr 内的原始 XML
+    /// （如分栏 &lt;w:cols w:num="2" w:space="720"/&gt;），用于覆盖默认的 A4 纵向单栏节属性。
+    /// </summary>
     public static MemoryStream Build(string bodyXml, string? footnotesXml = null,
-        string? endnotesXml = null, string? settingsXml = null)
+        string? endnotesXml = null, string? settingsXml = null, string? sectionPropsXml = null)
     {
         string documentXml =
             "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>" +
             $"<w:document {Namespaces}><w:body>{bodyXml}" +
             "<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/>" +
             "<w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" " +
-            "w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr>" +
+            "w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/>" +
+            (sectionPropsXml ?? "") +
+            "</w:sectPr>" +
             "</w:body></w:document>";
 
         var contentTypes = new StringBuilder(

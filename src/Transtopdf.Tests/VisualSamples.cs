@@ -1,3 +1,4 @@
+using System.Text;
 using DocumentFormat.OpenXml;
 using DocumentFormat.OpenXml.Packaging;
 using DocumentFormat.OpenXml.Wordprocessing;
@@ -8,7 +9,7 @@ using Wp = DocumentFormat.OpenXml.Drawing.Wordprocessing;
 namespace Transtopdf.Tests;
 
 /// <summary>
-/// S1–S6 合成验收样本（OpenXml SDK 构造，确定性内容，用于视觉回归基线与端到端回归）。
+/// S1–S9 合成验收样本（OpenXml SDK 构造，确定性内容，用于视觉回归基线与端到端回归）。
 /// 与真实 Word 样本相比结构等价但更可控；真实样本到位后可替换 Build 实现而无需改基线比对逻辑。
 /// </summary>
 internal static class VisualSamples
@@ -23,6 +24,7 @@ internal static class VisualSamples
         "S6" => BuildS6LongDocument(),
         "S7" => BuildS7TextBoxes(),
         "S8" => BuildS8Footnotes(),
+        "S9" => BuildS9Columns(),
         _ => throw new ArgumentOutOfRangeException(nameof(sampleId), sampleId, "未知样本编号。"),
     };
 
@@ -503,5 +505,48 @@ internal static class VisualSamples
             "<w:endnotePr><w:numFmt w:val=\"lowerRoman\"/><w:numStart w:val=\"1\"/></w:endnotePr>" +
             "</w:settings>";
         return RawDocx.Build(body, footnotesXml: footnotes, endnotesXml: endnotes, settingsXml: settings);
+    }
+
+    // ---------------- S9：多栏排版 ----------------
+
+    private static MemoryStream BuildS9Columns()
+    {
+        const string run = "<w:r><w:rPr><w:rFonts w:eastAsia=\"SimHei\"/>{0}</w:rPr><w:t xml:space=\"preserve\">{1}</w:t></w:r>";
+        const string bodySpacing = "<w:spacing w:line=\"300\" w:lineRule=\"auto\" w:after=\"120\"/>";
+
+        var sb = new StringBuilder();
+        sb.Append("<w:p><w:pPr><w:jc w:val=\"center\"/><w:spacing w:after=\"240\"/></w:pPr>")
+          .Append(string.Format(run, "<w:b/><w:sz w:val=\"28\"/>", "综合验收样本九：多栏排版"))
+          .Append("</w:p>");
+        sb.Append("<w:p><w:pPr>").Append(bodySpacing).Append("</w:pPr>")
+          .Append(string.Format(run, "<w:sz w:val=\"21\"/>",
+              "本样本演示两栏等宽排版：正文先自上而下填满第一栏，再流到第二栏；两栏之间保留栏间距，并由竖向分隔线隔开。"))
+          .Append("</w:p>");
+
+        // 第一栏：5 段带首行缩进的正文 + 一个独占段落的分栏符
+        for (int i = 1; i <= 5; i++)
+        {
+            sb.Append("<w:p><w:pPr>").Append(bodySpacing).Append("<w:ind w:firstLine=\"420\"/></w:pPr>")
+              .Append(string.Format(run, "<w:sz w:val=\"21\"/>",
+                  $"第{i}段：分栏正文用于验证栏内换行、栏间距留白与栏满后的自动续排，文本在较窄的栏宽中应正确折行而不越界。"))
+              .Append("</w:p>");
+        }
+        sb.Append("<w:p><w:r><w:br w:type=\"column\"/></w:r></w:p>");
+
+        // 第二栏：从栏顶重新开始，填满后自动换页并回到新页第一栏
+        sb.Append("<w:p><w:pPr>").Append(bodySpacing).Append("</w:pPr>")
+          .Append(string.Format(run, "<w:sz w:val=\"21\"/>",
+              "分栏符之后的段落：下列内容从第二栏顶部重新开始排版，用于验证手动换栏与栏满自动续排协同工作。"))
+          .Append("</w:p>");
+        for (int i = 6; i <= 20; i++)
+        {
+            sb.Append("<w:p><w:pPr>").Append(bodySpacing).Append("<w:ind w:firstLine=\"420\"/></w:pPr>")
+              .Append(string.Format(run, "<w:sz w:val=\"21\"/>",
+                  $"第{i}段：跨栏续排内容，验证第二栏填满后自动换页并从新页第一栏继续排版，同时保持栏内行距与缩进一致。"))
+              .Append("</w:p>");
+        }
+
+        return RawDocx.Build(sb.ToString(),
+            sectionPropsXml: "<w:cols w:num=\"2\" w:space=\"720\" w:sep=\"1\"/>");
     }
 }

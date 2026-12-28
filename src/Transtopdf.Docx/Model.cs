@@ -75,7 +75,7 @@ internal sealed record RunNode(RunProperties Properties, string Text) : InlineNo
 
 internal sealed record TabNode(RunProperties Properties) : InlineNode;
 
-internal sealed record BreakNode(RunProperties Properties, bool PageBreak) : InlineNode;
+internal sealed record BreakNode(RunProperties Properties, bool PageBreak, bool ColumnBreak = false) : InlineNode;
 
 internal sealed record FieldNode(string Instruction, List<InlineNode> CachedResult) : InlineNode;
 
@@ -188,6 +188,16 @@ internal sealed class SectionModel
     public double MarginLeft { get; set; } = 72;
     public double MarginRight { get; set; } = 72;
     public double Gutter { get; set; }
+    /// <summary>分栏数（w:cols@num，默认 1）。</summary>
+    public int ColumnCount { get; set; } = 1;
+    /// <summary>栏间距，pt（w:cols@space，默认 720 twips = 36pt）。</summary>
+    public double ColumnSpacing { get; set; } = 36;
+    /// <summary>是否在栏间绘制竖向分隔线（w:cols@sep）。</summary>
+    public bool ColumnSeparator { get; set; }
+    /// <summary>w:cols@equalWidth；为 false 时各栏宽度取自 ExplicitColumnWidths（当前仅支持等宽，不等宽由布局层告警并回落等宽）。</summary>
+    public bool EqualColumns { get; set; } = true;
+    /// <summary>w:cols/w:col@w 声明的各栏宽度（pt，按顺序）。</summary>
+    public List<double> ExplicitColumnWidths { get; set; } = new();
     public bool DifferentFirstPage { get; set; }
     public int? PageNumberStart { get; set; }
     public string? HeaderDefaultId { get; set; }

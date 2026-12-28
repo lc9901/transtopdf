@@ -208,7 +208,12 @@ internal static partial class DocxParser
             else if (child.Name == W + "tab")
                 result.Add(new TabNode(props));
             else if (child.Name == W + "br")
-                result.Add(new BreakNode(props, Attr(child, "type") == "page"));
+            {
+                string? breakType = Attr(child, "type");
+                result.Add(new BreakNode(props,
+                    PageBreak: breakType == "page",
+                    ColumnBreak: breakType == "column"));
+            }
             else if (child.Name == W + "cr")
                 result.Add(new BreakNode(props, false));
             else if (child.Name == W + "noBreakHyphen")

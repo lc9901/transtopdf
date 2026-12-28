@@ -360,6 +360,9 @@ internal static partial class DocxParser
             section.Gutter = TwipsToPt(Attr(pgMar, "gutter") ?? "0");
         }
 
+        if (sectPr.Element(W + "cols") is { } cols)
+            ApplyColumns(section, cols);
+
         section.DifferentFirstPage = sectPr.Element(W + "titlePg") is not null;
         var pgNum = sectPr.Element(W + "pgNumType");
         if (pgNum is not null && int.TryParse(Attr(pgNum, "start"), NumberStyles.Integer, Inv, out int start))
@@ -387,6 +390,35 @@ internal static partial class DocxParser
                 default: section.FooterDefaultId = id; break;
             }
         }
+    }
+
+    /// <summary>栏数安全上限（Word 允许最多 45 栏），防止异常输入导致极窄分栏。</summary>
+    private const int MaxColumnCount = 45;
+
+    /// <summary>
+    /// 解析 w:cols：栏数、栏间距、是否等宽、竖向分隔线与 w:col 显式栏宽。
+    /// 属性缺省时 num 取 w:col 数量（无子元素则 1），space 默认 720 twips（36pt）。
+    /// </summary>
+    private static void ApplyColumns(SectionModel section, XElement cols)
+    {
+        int count = int.TryParse(Attr(cols, "num"), NumberStyles.Integer, Inv, out int num) ? num : 0;
+        if (Attr(cols, "space") is { } space && double.TryParse(space, NumberStyles.Float, Inv, out double spaceTwips))
+            section.ColumnSpacing = Math.Max(0, spaceTwips / 20.0);
+        string? equal = Attr(cols, "equalWidth");
+        section.EqualColumns = equal is null || (equal != "0" && equal != "false");
+        string? sep = Attr(cols, "sep");
+        section.ColumnSeparator = sep == "1" || sep == "true" || sep == "on";
+
+        section.ExplicitColumnWidths.Clear();
+        foreach (var col in cols.Elements(W + "col"))
+        {
+            if (double.TryParse(Attr(col, "w"), NumberStyles.Float, Inv, out double widthTwips) && widthTwips > 0)
+                section.ExplicitColumnWidths.Add(widthTwips / 20.0);
+        }
+
+        if (count <= 0)
+            count = section.ExplicitColumnWidths.Count > 0 ? section.ExplicitColumnWidths.Count : 1;
+        section.ColumnCount = Math.Clamp(count, 1, MaxColumnCount);
     }
 
     private static StyleSheet ParseStyles(XDocument? doc)

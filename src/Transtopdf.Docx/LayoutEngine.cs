@@ -43,6 +43,17 @@ internal sealed partial class LayoutEngine
     private const double NoteSeparatorLead = 8;
     private const double NoteSeparatorGap = 4;
 
+    /// <summary>单栏最小可用宽度（pt）：栏数超过可用宽度能容纳的数量时自动减少栏数。</summary>
+    private const double MinColumnWidth = 36;
+
+    /// <summary>
+    /// 当前排布区域的分栏几何（每栏左边界与宽度，pt，按从左到右排列）。
+    /// 多栏节由 BuildPages 按节重建；单栏节、文末尾注页与页眉页脚区域为单项满宽。
+    /// </summary>
+    private List<(double Left, double Width)> _columns = new() { (0, 0) };
+    /// <summary>块级流当前所在的栏索引（0 起）。</summary>
+    private int _columnIndex;
+
     public LayoutEngine(DocumentModel model, ConversionOptions options, FontResolver fonts)
     {
         _model = model;
@@ -93,23 +104,25 @@ internal sealed partial class LayoutEngine
         {
             var section = _model.Sections[s];
             int pageNumber = section.PageNumberStart ?? nextPageNumber;
+            _columns = ComputeColumns(section);
+            ReportColumnLimitations(section, _columns.Count);
+            _columnIndex = 0;
             NewPage(section, s, pageNumber);
 
             double y = section.MarginTop;
             double contentBottom = section.PageHeight - section.MarginBottom;
-            double contentLeft = section.MarginLeft + section.Gutter;
-            double contentRight = section.PageWidth - section.MarginRight;
-            double contentWidth = Math.Max(20, contentRight - contentLeft);
 
             foreach (var block in section.Blocks)
             {
+                // 每块开始前取当前栏几何：上一块可能已在内部发生换栏/换页
+                var (columnLeft, columnWidth) = CurrentColumn;
                 switch (block)
                 {
                     case ParagraphNode paragraph:
-                        y = LayoutParagraph(paragraph, contentLeft, contentWidth, y, contentBottom, section);
+                        y = LayoutParagraph(paragraph, columnLeft, columnWidth, y, contentBottom, section);
                         break;
                     case TableNode table:
-                        y = LayoutTable(table, contentLeft, contentWidth, y, contentBottom, section);
+                        y = LayoutTable(table, columnLeft, columnWidth, y, contentBottom, section);
                         break;
                 }
             }
@@ -136,10 +149,85 @@ internal sealed partial class LayoutEngine
         _currentPageNumber = pageNumber;
     }
 
-    /// <summary>同节内分页：页号递增，页面尺寸继承当前节。</summary>
-    private void NextPage()
+    /// <summary>当前排布区域的栏边界：多栏节为所在栏，单栏节/尾注页/页眉页脚为整个内容区。</summary>
+    private (double Left, double Width) CurrentColumn
+        => _columns.Count == 0 ? (0, 0) : _columns[Math.Min(_columnIndex, _columns.Count - 1)];
+
+    /// <summary>
+    /// 计算节的分栏几何：等宽分栏按 (内容宽 - 栏间距 × (n - 1)) / n 均分；
+    /// 栏宽小于 MinColumnWidth 时自动减少栏数。不等宽声明（w:equalWidth=0 且各栏宽度不同）
+    /// 当前不支持，同样回落为等宽并在 ReportColumnLimitations 中告警。
+    /// </summary>
+    private static List<(double Left, double Width)> ComputeColumns(SectionModel section)
+    {
+        double contentLeft = section.MarginLeft + section.Gutter;
+        double contentWidth = Math.Max(20, section.PageWidth - section.MarginLeft - section.MarginRight);
+        int count = Math.Max(1, section.ColumnCount);
+        double gap = Math.Max(0, section.ColumnSpacing);
+
+        if (count > 1)
+        {
+            // 可用宽度加一个栏间距，反推满足最小栏宽约束的最大栏数
+            int maxCount = Math.Max(1, (int)Math.Floor((contentWidth + gap) / (MinColumnWidth + gap)));
+            count = Math.Min(count, maxCount);
+        }
+
+        if (count <= 1)
+            return new List<(double Left, double Width)> { (contentLeft, contentWidth) };
+
+        double columnWidth = (contentWidth - gap * (count - 1)) / count;
+        var columns = new List<(double Left, double Width)>(count);
+        double x = contentLeft;
+        for (int i = 0; i < count; i++)
+        {
+            columns.Add((x, columnWidth));
+            x += columnWidth + gap;
+        }
+        return columns;
+    }
+
+    /// <summary>对当前未完全支持的分栏组合（栏数过多、不等宽）各记一条告警。</summary>
+    private void ReportColumnLimitations(SectionModel section, int effectiveCount)
+    {
+        if (section.ColumnCount <= 1) return;
+        if (effectiveCount < section.ColumnCount)
+            _warnings.Add($"分栏数 {section.ColumnCount} 超出页面可用宽度，已减少为 {effectiveCount} 栏。");
+        if (!section.EqualColumns && HasUnequalColumnWidths(section))
+            _warnings.Add("不等宽分栏暂未支持，已按等宽分栏排布。");
+    }
+
+    private static bool HasUnequalColumnWidths(SectionModel section)
+    {
+        var widths = section.ExplicitColumnWidths;
+        if (widths.Count == 0) return false;
+        if (widths.Count != section.ColumnCount) return true;
+        return widths.Any(w => Math.Abs(w - widths[0]) > 0.5);
+    }
+
+    /// <summary>
+    /// 块级流纵向溢出时的排布切换：多栏节先切到同页下一栏（自上而下、从左到右），
+    /// 已在末栏则新建页面并回到首栏。返回新区域的左边界与宽度，新区域顶部一律为 section.MarginTop。
+    /// </summary>
+    private void AdvanceFlow(out double contentLeft, out double contentWidth)
+    {
+        if (_columnIndex + 1 < _columns.Count)
+        {
+            _columnIndex++;
+        }
+        else
+        {
+            var section = _model.Sections[_pageSectionIndex[^1]];
+            _columnIndex = 0;
+            NewPage(section, _pageSectionIndex[^1], _pageNumbers[^1] + 1);
+        }
+        (contentLeft, contentWidth) = CurrentColumn;
+    }
+
+    /// <summary>硬分页（w:br type="page"、pageBreakBefore）：无视剩余栏位直接新建页面并回到首栏。</summary>
+    private void ForceNewPage()
     {
         var section = _model.Sections[_pageSectionIndex[^1]];
+        _columnIndex = 0;
         NewPage(section, _pageSectionIndex[^1], _pageNumbers[^1] + 1);
     }
 
@@ -190,6 +278,7 @@ internal sealed partial class LayoutEngine
         public bool IsTab;
         public bool IsLineBreak;
         public bool IsPageBreak;
+        public bool IsColumnBreak;
         public UnsupportedObjectNode? Unsupported;
         public PdfImageSource? Image;
         public double ImageHeight;
@@ -213,6 +302,8 @@ internal sealed partial class LayoutEngine
         public bool HasImage;
         public bool IsParagraphEnd;
         public bool PageBreakAfter;
+        /// <summary>该行结束后应切换到下一栏（w:br type="column"）。</summary>
+        public bool ColumnBreakAfter;
     }
 
     private List<AtomicPiece> ExpandInlines(IReadOnlyList<InlineNode> inlines, ResolvedParagraph paragraph,
@@ -250,8 +341,9 @@ internal sealed partial class LayoutEngine
                 pieces.Add(new AtomicPiece
                 {
                     Run = _styles.ResolveRun(br.Properties, paragraph),
-                    IsLineBreak = !br.PageBreak,
+                    IsLineBreak = !br.PageBreak && !br.ColumnBreak,
                     IsPageBreak = br.PageBreak,
+                    IsColumnBreak = br.ColumnBreak,
                 });
                 break;
             case FieldNode field:
@@ -446,7 +538,7 @@ internal sealed partial class LayoutEngine
         double maxFontSize = paragraph.DefaultRun.FontSize;
         bool isFirstLine = true;
 
-        void Flush(bool pageBreakAfter = false)
+        void Flush(bool pageBreakAfter = false, bool columnBreakAfter = false)
         {
             while (current.Items.Count > 0 && current.Items[^1].Piece.IsSpace)
                 current.Items.RemoveAt(current.Items.Count - 1);
@@ -454,6 +546,7 @@ internal sealed partial class LayoutEngine
             current.Height = lineHeight > 0 ? lineHeight : paragraph.DefaultRun.FontSize * 1.2 * LineHeightMultiplier(paragraph);
             current.MaxFontSize = maxFontSize;
             current.PageBreakAfter = pageBreakAfter;
+            current.ColumnBreakAfter = columnBreakAfter;
             lines.Add(current);
             current = new LayoutLine();
             x = 0;
@@ -471,6 +564,11 @@ internal sealed partial class LayoutEngine
             if (piece.IsPageBreak)
             {
                 Flush(pageBreakAfter: true);
+                continue;
+            }
+            if (piece.IsColumnBreak)
+            {
+                Flush(columnBreakAfter: true);
                 continue;
             }
             if (piece.IsLineBreak)
@@ -579,12 +677,15 @@ internal sealed partial class LayoutEngine
         double totalHeight = lines.Sum(l => l.Height) + resolved.SpaceBefore + resolved.SpaceAfter;
         if (allowPageBreak && resolved.PageBreakBefore && topY > section.MarginTop + 0.1)
         {
-            NextPage();
+            ForceNewPage();
+            (contentLeft, contentWidth) = CurrentColumn;
             topY = section.MarginTop;
         }
-        else if (allowPageBreak && resolved.KeepLines && topY + totalHeight > contentBottom)
+        else if (allowPageBreak && resolved.KeepLines && topY > section.MarginTop + 0.1 &&
+                 topY + totalHeight > contentBottom)
         {
-            NextPage();
+            // 整段保持：当前区域剩余高度不足时换到下一栏/页；段落本身高于整栏时按普通换行处理
+            AdvanceFlow(out contentLeft, out contentWidth);
             topY = section.MarginTop;
         }
 
@@ -593,6 +694,26 @@ internal sealed partial class LayoutEngine
         for (int li = 0; li < lines.Count; li++)
         {
             var line = lines[li];
+            bool hasFollowingLine = li + 1 < lines.Count;
+
+            // 仅含分隔符的空行（独占一段的分页符/分栏符）：不占高度，直接切换到新栏/页
+            if (line.Items.Count == 0 && (line.PageBreakAfter || line.ColumnBreakAfter))
+            {
+                if (!allowPageBreak) continue;
+                if (line.ColumnBreakAfter)
+                {
+                    AdvanceFlow(out contentLeft, out contentWidth);
+                }
+                else
+                {
+                    ForceNewPage();
+                    (contentLeft, contentWidth) = CurrentColumn;
+                }
+                topY = section.MarginTop;
+                if (!hasFollowingLine) return topY;
+                continue;
+            }
+
             double lineHeight = resolved.LineSpacingExact
                 ? resolved.LineSpacing
                 : resolved.LineSpacingAtLeast
@@ -611,7 +732,8 @@ internal sealed partial class LayoutEngine
                 }
                 if (topY > section.MarginTop + 0.1)
                 {
-                    NextPage();
+                    // 纵向溢出：多栏节先换到同页下一栏，末栏排满才换页
+                    AdvanceFlow(out contentLeft, out contentWidth);
                     topY = section.MarginTop;
                     addedNotes = MeasureAddedNoteHeight(line);
                 }
@@ -633,10 +755,20 @@ internal sealed partial class LayoutEngine
             DrawLine(line, lineX + alignmentOffset, topY, lineHeight, section);
             topY += lineHeight;
 
-            if (allowPageBreak && line.PageBreakAfter && li + 1 < lines.Count)
+            // 分隔符始终生效：段落以分页符/分栏符结束时，后续块直接落在新页/新栏顶部，不再叠加段后间距
+            if (allowPageBreak && line.ColumnBreakAfter)
             {
-                NextPage();
+                AdvanceFlow(out contentLeft, out contentWidth);
                 topY = section.MarginTop;
+                if (!hasFollowingLine) return topY;
+                continue;
+            }
+            if (allowPageBreak && line.PageBreakAfter)
+            {
+                ForceNewPage();
+                (contentLeft, contentWidth) = CurrentColumn;
+                topY = section.MarginTop;
+                if (!hasFollowingLine) return topY;
             }
         }
 
@@ -846,14 +978,15 @@ internal sealed partial class LayoutEngine
     /// <summary>
     /// 把锚点相对基准（page/margin/column/character/paragraph/line）与偏移换算为
     /// 距页面左上角的绝对坐标（top 坐标系，与布局引擎内部一致）。
+    /// column 基准指向当前栏，因此浮动对象在多栏节中随所在栏定位。
     /// </summary>
-    private static (double Left, double Top) ResolveAnchorPosition(
+    private (double Left, double Top) ResolveAnchorPosition(
         AnchorPosition? anchor, SectionModel section, double lineLeft, double lineTop, double width, double height)
     {
         if (anchor is null) return (lineLeft, lineTop);
 
-        double contentLeft = section.MarginLeft + section.Gutter;
-        double contentWidth = Math.Max(20, section.PageWidth - section.MarginLeft - section.MarginRight);
+        var (columnLeft, columnWidth) = CurrentColumn;
+        double fullContentWidth = Math.Max(20, section.PageWidth - section.MarginLeft - section.MarginRight);
         double contentBottom = section.PageHeight - section.MarginBottom;
 
         double baseX;
@@ -870,7 +1003,7 @@ internal sealed partial class LayoutEngine
             case "insidemargin":
             case "outsidemargin":
                 baseX = section.MarginLeft;
-                areaX = contentWidth;
+                areaX = fullContentWidth;
                 break;
             case "character":
             case "char":
@@ -878,11 +1011,11 @@ internal sealed partial class LayoutEngine
             case "paragraph":
             case "line":
                 baseX = lineLeft;
-                areaX = Math.Max(0, contentLeft + contentWidth - lineLeft);
+                areaX = Math.Max(0, columnLeft + columnWidth - lineLeft);
                 break;
-            default: // column
-                baseX = contentLeft;
-                areaX = contentWidth;
+            default: // column：当前栏
+                baseX = columnLeft;
+                areaX = columnWidth;
                 break;
         }
         double left = anchor.HorizontalAlign is not null
@@ -934,12 +1067,40 @@ internal sealed partial class LayoutEngine
             firstIndex--;
 
         RenderHeaderFooterRange(section, firstIndex, _pages.Count - 1, totalPages, firstPageOfSection: true);
+        DrawColumnSeparators(section, firstIndex, _pages.Count - 1);
+    }
+
+    /// <summary>
+    /// 多栏节 w:cols@sep：在本节每页的栏间距中线绘制贯通正文高度的竖向分隔线。
+    /// </summary>
+    private void DrawColumnSeparators(SectionModel section, int firstIndex, int lastIndex)
+    {
+        if (!section.ColumnSeparator) return;
+        var columns = ComputeColumns(section);
+        if (columns.Count < 2) return;
+
+        double topY = section.MarginTop;
+        double bottomY = section.PageHeight - section.MarginBottom;
+        for (int p = firstIndex; p <= lastIndex; p++)
+        {
+            var page = _pages[p];
+            for (int c = 0; c + 1 < columns.Count; c++)
+            {
+                double x = (columns[c].Left + columns[c].Width + columns[c + 1].Left) / 2;
+                page.Commands.Add(new DrawLineCommand(x, page.Height - topY, x, page.Height - bottomY,
+                    PdfColor.Black, 0.5));
+            }
+        }
     }
 
     private void RenderHeaderFooterRange(SectionModel section, int firstIndex, int lastIndex,
         int totalPages, bool firstPageOfSection)
     {
         var savedPages = _pages;
+        var savedPageSectionIndex = _pageSectionIndex;
+        var savedPageNumbers = _pageNumbers;
+        var savedColumns = _columns;
+        int savedColumnIndex = _columnIndex;
         int savedPageIndex = _currentPageIndex;
         int savedPageNumber = _currentPageNumber;
         int savedTotalPages = _knownTotalPages;
@@ -947,6 +1108,11 @@ internal sealed partial class LayoutEngine
         try
         {
             _suppressNotes = true;
+            // 页眉页脚始终按整页内容宽度排布，不继承节的栏数
+            double headerFooterLeft = section.MarginLeft + section.Gutter;
+            double headerFooterWidth = Math.Max(20, section.PageWidth - section.MarginLeft - section.MarginRight);
+            _columns = new List<(double Left, double Width)> { (headerFooterLeft, headerFooterWidth) };
+            _columnIndex = 0;
             for (int p = firstIndex; p <= lastIndex; p++)
             {
                 int pageNo = _pageNumbers[p];
@@ -965,8 +1131,8 @@ internal sealed partial class LayoutEngine
                 _knownTotalPages = totalPages;
                 _pages = new List<PageBuilder> { savedPages[p] };
 
-                double contentLeft = section.MarginLeft + section.Gutter;
-                double contentWidth = Math.Max(20, section.PageWidth - section.MarginLeft - section.MarginRight);
+                double contentLeft = headerFooterLeft;
+                double contentWidth = headerFooterWidth;
                 double headerTop = Math.Max(8, section.MarginTop * 0.35);
                 double footerTop = section.PageHeight - section.MarginBottom + 8;
 
@@ -989,6 +1155,10 @@ internal sealed partial class LayoutEngine
         finally
         {
             _pages = savedPages;
+            _pageSectionIndex = savedPageSectionIndex;
+            _pageNumbers = savedPageNumbers;
+            _columns = savedColumns;
+            _columnIndex = savedColumnIndex;
             _currentPageNumber = savedPageNumber;
             _currentPageIndex = savedPageIndex;
             _knownTotalPages = savedTotalPages;
@@ -1211,6 +1381,8 @@ internal sealed partial class LayoutEngine
     {
         bool savedSuppress = _suppressNotes;
         bool savedRendering = _renderingNotes;
+        var savedColumns = _columns;
+        int savedColumnIndex = _columnIndex;
         try
         {
             _suppressNotes = true;
@@ -1218,10 +1390,14 @@ internal sealed partial class LayoutEngine
             int sectionIndex = _model.Sections.Count - 1;
             int pageNumber = _pageNumbers.Count > 0 ? _pageNumbers[^1] + 1 : 1;
             int firstEndnotePage = _pages.Count;
-            NewPage(lastSection, sectionIndex, pageNumber);
 
+            // 尾注页固定按整个内容区满宽排布，不继承最后一节的栏数（续页同样保持满宽）
             double contentLeft = lastSection.MarginLeft + lastSection.Gutter;
             double contentWidth = Math.Max(20, lastSection.PageWidth - lastSection.MarginLeft - lastSection.MarginRight);
+            _columns = new List<(double Left, double Width)> { (contentLeft, contentWidth) };
+            _columnIndex = 0;
+            NewPage(lastSection, sectionIndex, pageNumber);
+
             double contentBottom = lastSection.PageHeight - lastSection.MarginBottom;
             double y = lastSection.MarginTop;
             double sepWidth = Math.Min(144, contentWidth * 0.35);
@@ -1246,6 +1422,8 @@ internal sealed partial class LayoutEngine
         }
         finally
         {
+            _columns = savedColumns;
+            _columnIndex = savedColumnIndex;
             _suppressNotes = savedSuppress;
             _renderingNotes = savedRendering;
             _currentNoteRenderNumber = 0;

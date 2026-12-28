@@ -28,10 +28,10 @@
 |---|---|---|
 | 段落/run | `w:p` / `w:r` / `w:rPr` / `w:pPr` | 样式继承顺序：默认样式 → `basedOn` 链 → 段落样式 → 直接 `pPr` → 字符样式 → 直接 `rPr` |
 | 表格 | `w:tbl` | `tblGrid`/`gridCol` 定宽；`gridSpan` 横合并、`vMerge` 纵合并；`tblHeader` 跨页重复表头、`cantSplit` 行不拆页；`tc` 内可递归嵌套段落与表格 |
-| 节与页面 | `w:sectPr` | 纸型、方向、页边距、装订线、分栏 `w:cols`、`pgNumType` 起始页码；`w:titlePg` 首页不同 |
+| 节与页面 | `w:sectPr` | 纸型、方向、页边距、装订线、分栏 `w:cols`（`num`/`space`/`equalWidth`/`sep`/`w:col`，1.7 已实现等宽分栏）、`pgNumType` 起始页码；`w:titlePg` 首页不同 |
 | 页眉页脚 | `headerReference` / `footerReference` | 页眉页脚内部也走同一套段落/表格/图片渲染管线 |
 | 编号列表 | `w:numPr` + `numbering.xml` | 多级编号、中文数字、项目符号、悬挂缩进 |
-| 分页与保持 | `w:br type="page"`、`pageBreakBefore`、`keepNext`、`keepLines` | 布局引擎硬约束，不得忽略 |
+| 分页与保持 | `w:br type="page"` / `w:br type="column"`、`pageBreakBefore`、`keepNext`、`keepLines` | 布局引擎硬约束，不得忽略；分页符回到新页首栏，分栏符切到下一栏（末栏则换页首栏） |
 | 制表符/符号 | `w:tab`、`w:sym`、`w:br`、`w:noBreakHyphen` | `w:tabs` 决定落点，目录前导点依赖制表位 |
 | 超链接/书签 | `w:hyperlink`、`w:bookmarkStart/End` | 输出 PDF 链接注释；内部 `w:anchor` 映射到书签目标 |
 | 域与目录 | `w:fldChar` / `w:instrText` / `w:fldSimple` / `w:sdt` | **优先渲染域缓存结果**（见第 3 节） |
@@ -56,7 +56,7 @@
 
 ## 5. 阶段分级（与 `rules.md` 第 0 节一致）
 
-- **阶段 1 必做**：段落与样式、编号列表、表格（合并/跨页表头/行不拆）、节与页面、页眉页脚页码、分页控制、超链接/书签、内嵌图片（JPEG/PNG）、域缓存与目录缓存、`mc:AlternateContent` 去重；2026-12-27 起 1.5 已补文本框（DrawingML + VML）与 `wp:anchor` 绝对定位，1.6 已补脚注尾注（`footnotes.xml`/`endnotes.xml` 解析、编号格式、页底脚注区与文末尾注页）。
-- **DOCX 二期**：文字环绕（`wrapSquare/tight`）与 `behindDoc` 层序、基础形状、分栏、批注/修订、OMML 公式、目录重算、脚注编号重启规则与尾注定位。
+- **阶段 1 必做**：段落与样式、编号列表、表格（合并/跨页表头/行不拆）、节与页面、页眉页脚页码、分页控制、超链接/书签、内嵌图片（JPEG/PNG）、域缓存与目录缓存、`mc:AlternateContent` 去重；2026-12-27 起 1.5 已补文本框（DrawingML + VML）与 `wp:anchor` 绝对定位，1.6 已补脚注尾注（`footnotes.xml`/`endnotes.xml` 解析、编号格式、页底脚注区与文末尾注页）；2026-12-28 起 1.7 已补等宽分栏（`w:cols` 栏数与栏间距、`w:sep` 竖向分隔线、`w:br type="column"` 分栏符、栏满换栏/末栏换页）。
+- **DOCX 二期**：文字环绕（`wrapSquare/tight`）与 `behindDoc` 层序、基础形状、不等宽分栏与末页等高分栏（balance）、批注/修订、OMML 公式、目录重算、脚注编号重启规则与尾注定位。
 - **降级/占位**：OLE、图表、SmartArt、复杂渐变阴影、东亚禁则与标点压缩。
 - **明确不做**：ActiveX、宏、外部数据连接。

@@ -5,7 +5,7 @@ using Xunit.Abstractions;
 namespace Transtopdf.Tests;
 
 /// <summary>
-/// S1–S8 验收样本的视觉回归与长文档稳定性测试。
+/// S1–S9 验收样本的视觉回归与长文档稳定性测试。
 /// 基线页图位于 tests/baselines/（150 DPI RGB PNG），由 TRANSTOPDF_UPDATE_BASELINES=1 生成。
 /// 说明：基线绑定当前宿主字体集（SimHei 等系统字体），更换字体环境需重新生成基线并在 PROGRESS.md 记录。
 /// </summary>
@@ -35,6 +35,7 @@ public sealed class VisualRegressionTests
     [InlineData("S5", 1)]
     [InlineData("S7", 1)]
     [InlineData("S8", 2)]
+    [InlineData("S9", 2)]
     public void Samples_MatchVisualBaselines(string sampleId, int expectedPages)
     {
         using var docx = VisualSamples.Build(sampleId);

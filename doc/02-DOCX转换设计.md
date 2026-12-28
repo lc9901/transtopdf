@@ -62,6 +62,7 @@ IR 类型全部为 `internal`，不暴露到公开 API。
 | 超链接与书签 | `w:hyperlink` 的 `r:id` 解析为外部地址（仅 http/https/mailto 通过白名单）、`w:anchor` 解析为内部书签；`w:bookmarkStart` 在布局时记录所在页索引与行顶 PDF y；同一链接按行合并矩形，全部页面排完后生成 `PdfLinkAnnotation`，缺失书签目标记告警并跳过 |
 | 文本框 | `wps:txbx` + `w:txbxContent`（DrawingML）与 `v:textbox` + `w:txbxContent`（VML）都解析为 `TextBoxNode`，由布局引擎递归排版内部块级流（段落、表格、嵌套文本框）；内联文本框占用行宽与行高，浮动文本框按锚点绝对定位；填充/描边画矩形，`bodyPr`/`inset` 内边距生效，超出下边界截断并记告警 |
 | 脚注/尾注 | `footnotes.xml`/`endnotes.xml` 按 `w:id` 建注字典，`settings.xml` 的 `footnotePr`/`endnotePr` 读取 `numFmt`/`numStart`/`numRestart`；`w:footnoteReference`/`w:endnoteReference` 产出 `NoteReferenceNode`，布局前文档序预扫描分配连续编号并渲染为上标（65% 字号、基线抬高），注内 `w:footnoteRef`/`w:endnoteRef` 由 `NoteMarkerNode` 输出同编号上标；脚注登记到所在页，脚注区高度参与正文与表格行的分页扣减，页底画短分隔线并按引用顺序堆叠注文；尾注在文末另起新页并补页眉页脚；`separator`/`continuationSeparator` 特殊注不渲染 |
+| 分栏 | `w:cols` 读取栏数（`num`）、栏间距（`space`，默认 36pt）、`sep` 竖向分隔线与 `w:col` 显式栏宽；布局层按 `(内容宽 - 间距 × (n-1)) / n` 均分栏宽（栏宽下限 36pt，超出按有效栏数自动减少并告警）；块级流从上到下填满一栏后切到同页下一栏，末栏排满才新建页面回到首栏；表格行溢出同样先换栏并在新栏重复表头；`w:br type="column"` 分栏符（独占段落或段内均可）强制切栏；`w:sep` 在栏间距中线画贯通正文高度的竖线；浮动对象 `relativeFrom="column"` 指向所在栏；页眉页脚与文末尾注页固定按整页满宽排布；不等宽声明暂按等宽排布并告警 |
 | 字形收集 | 每次 `DrawText` 把实际 glyph ID 累加到对应 `(fontFace, style)` 的集合中，供写入器统一子集化 |
 
 ## 5. 阶段 1 对象范围
@@ -79,8 +80,9 @@ IR 类型全部为 `internal`，不暴露到公开 API。
 - 视觉回归：S1–S5、S7、S8 在 `tests/baselines/` 保存 150 DPI 基线 PNG 并逐页像素比对；S6 为 109 页长文档稳定性与全页光栅化用例。
 - 文本框与浮动对象（1.5）：DrawingML `wps:txbx` 与 VML `v:textbox` 递归布局内部段落/表格；`wp:anchor` 浮动文本框与浮动图片按页面/页边距/栏/字符/段落基准绝对定位，不占正文流；内联文本框按行内原子对象参与换行与行高；VML 长度单位（`72pt` 等）修正为正确换算；S7 为文本框与浮动对象视觉回归样本。
 - 脚注与尾注（1.6）：编号格式由 `NoteFormatter` 覆盖 decimal/decimalZero/lowerRoman/upperRoman/lowerLetter/upperLetter/chineseCounting/none；`numStart` 起始值生效，`numRestart` ≠ continuous 时记告警并按全文连续编号；页底脚注区按多条注累计高度预留，尾注另起一页；S8 为脚注尾注视觉回归样本。顺带修复表格单元格末行因严格浮点边界比较被误截断（分页判断加 0.01pt 容差）。
+- 分栏（1.7）：`SectionModel` 增 `ColumnCount`/`ColumnSpacing`/`ColumnSeparator`/`EqualColumns`/`ExplicitColumnWidths`，解析 `w:sectPr/w:cols`；`LayoutEngine` 用 `_columns`/`_columnIndex` 跟踪当前栏几何，`AdvanceFlow` 在溢出时先换同页下一栏、末栏排满再新建页面回到首栏，`ForceNewPage` 处理硬分页；段落、表格、浮动对象按当前栏排布，`w:sep` 每页画栏目竖线；`w:br type="column"` 新增 `BreakNode.ColumnBreak` 分支；同时修复「独占一段的分页符/段尾分页符不生效」的问题（带分隔符的行尾现在必然换页/换栏，段后间距不再叠加）。S9 为两栏 + 竖向分隔线 + 分栏符视觉回归样本。
 
-**二期**：文字环绕（`wrapSquare/tight/through/topAndBottom`）与 `behindDoc` 层序、基础形状（非矩形几何与旋转）、分栏、批注与修订策略、OMML 公式、目录重算、表格单元格内容跨页拆分、CFF/OTF 子集化（当前遇 CFF 明确抛错）、脚注/尾注编号重启规则与尾注定位（`w:endnotePr@pos`）。
+**二期**：文字环绕（`wrapSquare/tight/through/topAndBottom`）与 `behindDoc` 层序、基础形状（非矩形几何与旋转）、不等宽分栏与分栏末页等高分栏（balance）、批注与修订策略、OMML 公式、目录重算、表格单元格内容跨页拆分、CFF/OTF 子集化（当前遇 CFF 明确抛错）、脚注/尾注编号重启规则与尾注定位（`w:endnotePr@pos`）。
 
 **降级/占位**：OLE、图表、SmartArt、复杂渐变阴影、东亚禁则与标点压缩。
 

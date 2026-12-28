@@ -17,8 +17,9 @@ internal sealed partial class LayoutEngine
         var headerRows = table.Rows.Where(r => r.IsHeader).ToList();
 
         topY += 2;
-        foreach (var row in table.Rows)
+        for (int rowIndex = 0; rowIndex < table.Rows.Count; rowIndex++)
         {
+            var row = table.Rows[rowIndex];
             double rowHeight = MeasureRowHeight(row, colWidths, table.Properties);
             // 顶层表格：行内脚注引用的脚注区也需预留，否则脚注会与表格行重叠
             bool reserveNotes = allowPageBreak && !_renderingNotes;
@@ -31,8 +32,10 @@ internal sealed partial class LayoutEngine
                     _warnings.Add("嵌套表格超出单元格可用空间，已截断。");
                     return contentBottom;
                 }
-                NextPage();
+                // 行放不下：多栏节先换到同页下一栏，末栏排满才换页，并在新栏重复表头
+                AdvanceFlow(out contentLeft, out contentWidth);
                 topY = section.MarginTop;
+                colWidths = ResolveColumnWidths(table, contentWidth);
                 addedNotes = MeasureRowAddedNoteHeight(row);
                 foreach (var header in headerRows)
                 {
@@ -43,7 +46,6 @@ internal sealed partial class LayoutEngine
                 }
             }
 
-            int rowIndex = table.Rows.IndexOf(row);
             DrawTableRow(row, contentLeft, topY, rowHeight, colWidths, table.Properties,
                 rowIndex, rowIndex == table.Rows.Count - 1, section, contentBottom);
             topY += rowHeight;
