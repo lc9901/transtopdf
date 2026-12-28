@@ -55,7 +55,7 @@ IR 类型全部为 `internal`，不暴露到公开 API。
 |---|---|
 | 段落测量 | 用 HarfBuzzSharp 整形得到 glyph ID 与 advance 宽度，按行宽换行；处理 `w:tabs`、制表位与前导点 |
 | 分页约束 | `w:br type="page"`、`pageBreakBefore`、`keepNext`、`keepLines`、`cantSplit` 为硬约束 |
-| 表格 | 先按 `tblGrid` / `tblW` 定列宽，再逐行测量；`tblHeader` 跨页重复；`vMerge` 跨页继承；行高与单元格内边距参与分页 |
+| 表格 | 先按 `tblGrid` / `tblW` 定列宽，再逐行测量；`tblHeader` 跨页重复；`vMerge` 跨页继承；行高与单元格内边距参与分页；未设 `cantSplit` 且非 `trHeight hRule="exact"` 的行超高时按行内段落行跨页/跨栏拆分（1.11）：各单元格独立按剩余高度贪心装入完整行，片段高度取各格最大者，续页重复表头，分页/分栏处不画片段的下边框与续段的上边框，左右边框与底纹延续，末段补齐行最小高度；嵌套表格作为不可分整体随片段移动 |
 | 页眉页脚 | 按节解析 `headerReference` / `footerReference`，支持 `titlePg` 首页不同与奇偶页不同；页码域 `PAGE` / `NUMPAGES` 在布局时求值 |
 | 图片 | `wp:extent` EMU 转 pt 作为目标矩形（超宽/超高按比例缩放并参与分页）；`a:srcRect` 裁剪已实现（四边按比例放大完整图像并用 `re W n` 裁剪路径限定目标矩形），VML `cropleft` 等属性同样支持；`wp:anchor` 按 `positionH`/`positionV` 绝对定位并脱离正文流（支持 page/margin/column 及 character/paragraph/line 基准、`posOffset` 与 `align`）；VML `w:pict` + `v:imagedata` 按 `style` 宽高（支持带单位长度）解析；`mc:AlternateContent` 只取 `mc:Choice` 优先的一份 |
 | 浮动对象与文字环绕 | `wp:anchor` 浮动图片与文本框不占用正文流宽度与行高，按锚点换算为距页面左上角的绝对坐标；环绕方式读取 `wp:wrapNone`/`wrapSquare`/`wrapTopAndBottom`（`wp:wrapTight`/`wrapThrough` 按外接矩形近似并告警一次）与 VML `mso-wrap-style`，四侧间距取 `wp:anchor@dist*`（`wrapSquare@dist*` 优先）或 VML `mso-wrap-distance-*`。布局时浮动对象在 `DrawLine` 处计算最终位置，并在所在页登记避让区（`square` 为矩形、`topAndBottom` 为整栏宽阻挡带，均按间距外扩）；段落逐行切分时按当前纵向带扣除遮挡矩形后取最宽空档作为行区间，空档窄于 24pt 或遇到上下型阻挡带时把行下推到阻挡物下边界之后（必要时自然触发换栏/换页）。`behindDoc="1"` 不参与避让；`tight`/`through` 的精确轮廓、表格单元格避让、锚点之前的上文回绕暂未实现。全部页面排版结束后统一绘制浮动对象并按层序合并指令：`behindDoc` 合并到页面指令最前（文字之下），其余按 `relativeHeight` 升序追加在正文之后（值大者在上、同层按文档顺序），因此文本框内的脚注引用也能先被脚注区收集 |
@@ -87,7 +87,9 @@ IR 类型全部为 `internal`，不暴露到公开 API。
 
 - CFF/OTF 子集化（1.10）：`Core/CffFont` 只读解析 CFF 1.x（Name/Top DICT/String/CharStrings INDEX、`ROS` 判断 CID-keyed、charset 格式 0/1/2 得到 GID→CID，CFF2 抛 `ConversionException`）；`TrueTypeFont` 对 `OTTO` 识别为 CFF 并提供 `TryGetTableRange`/`GetTableData`；`HarfBuzzNative.SubsetCompact` 走紧凑子集（不设 `RETAIN_GIDS`）并取 `old→new` GID 映射；`PdfWriter.WriteCffFontObjects` 以 `/Subtype /CIDFontType0`（无 `/CIDToGIDMap`）+ `/FontFile3 /Subtype /CIDFontType0C` + `/Length1` + `/W` + `/ToUnicode` 输出，`FontGroup.CodeByGlyph` 把旧 GID 映射到新编码（CID），内容流、`/W`、`/ToUnicode` 全部按新编码重写。测试夹具为裁剪后的 name-keyed（`Inter-Regular.otf`）与 CID-keyed（`NotoSansCJKsc-Regular.otf`）OTF，见 `src/Transtopdf.Tests/Fonts/` 与 `CffFontTests`（8 项）。
 
-**二期**：基础形状（非矩形几何与旋转）、不等宽分栏与分栏末页等高分栏（balance）、批注与修订策略、OMML 公式、目录重算、表格单元格内容跨页拆分、脚注/尾注编号重启规则与尾注定位（`w:endnotePr@pos`）；文字环绕补强：`tight`/`through` 精确轮廓、表格单元格避让、锚点之前的上文回绕；文档网格补强：字符网格（`snapToChars`/`charSpace`）与网格原点（节上边距/段前间距）整体对齐。
+- 表格行跨页拆分（1.11）：`TableLayout.LayoutTable` 在行高超过当前区域剩余高度时，若 `!row.CantSplit && !row.HeightExact` 则进入 `LayoutSplittableRow`：`BuildCellFlows` 将各单元格内容切成 `SplitSlice`（段落逐行 + 嵌套表格整体，行高/段前段后按单元格上下文计算），循环按剩余高度贪心装入并 `DrawRowFragment` 逐片段绘制；`DrawCellLine` 复用 `DrawLine` 并保持 `LayoutParagraph(allowPageBreak:false)` 的缩进/对齐/首行缩进规则；片段跨栏/页时调用 `AdvanceTableArea` 并重复表头；`MeasureRemainingRowAddedNoteHeight` 只预留剩余片段中的脚注引用。单行高度的行不会拆出空续段，固定行高 `trHeight exact` 与 `cantSplit` 保持整体移至下一栏/页。新增 `TableRowSplitTests`（8 项）。
+
+**二期**：基础形状（非矩形几何与旋转）、不等宽分栏与分栏末页等高分栏（balance）、批注与修订策略、OMML 公式、目录重算、脚注/尾注编号重启规则与尾注定位（`w:endnotePr@pos`）；文字环绕补强：`tight`/`through` 精确轮廓、表格单元格避让、锚点之前的上文回绕；文档网格补强：字符网格（`snapToChars`/`charSpace`）与网格原点（节上边距/段前间距）整体对齐。
 
 **降级/占位**：OLE、图表、SmartArt、复杂渐变阴影、东亚禁则与标点压缩。
 

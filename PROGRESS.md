@@ -5,21 +5,21 @@
 | 阶段 | 状态 | 说明 |
 |---|---|---|
 | 阶段 0：规则与工程底座 | **已完成** | `.ai/` 规则、同步脚本、README、`doc/` 三份文档、`src/` 六项目骨架齐备；`SourceLink 8.0.0` 下 6 项目 `dotnet build -c Release` 全部成功（2 条无 Git 仓库警告属预期） |
-| 阶段 1：DOCX → PDF 可用 | **进行中** | 1.1–1.10 已完成；1.10 完成 CFF/OTF 字体子集化（`CffFont` 解析 CFF 1.x、name/CID keyed；HarfBuzz 紧凑子集 + `old→new` GID 重映射；`CIDFontType0` + `/FontFile3 /CIDFontType0C`）；103/103 测试通过；下一步表格行拆分 |
+| 阶段 1：DOCX → PDF 可用 | **进行中** | 1.1–1.11 已完成；1.11 完成表格行跨页拆分（`cantSplit`/`exact` 不拆，其余超高行按单元格段落行切分续栏/页并重复表头，片段边界不画上/下边框）；S2 基线更新为 2 页；111/111 测试通过；下一步真实 Word 样本基线与图片格式扩展 |
 | 阶段 2：PPTX → PDF | 未开始 | DOCX 达基线后启动 |
 | 阶段 3：XLSX → PDF | 未开始 | DOCX 达基线后启动 |
 
 ## 下一步
 
-1. 表格行拆分：`TableLayout.LayoutTable` 在行高超过页面可用高度且未设 `cantSplit` 时按行内段落行切分续页。
-2. 用真实 Word 样本替换 `VisualSamples` 的合成 S1–S11 并重新生成 `tests/baselines/` 基线（比对流程与阈值不变，基线更新需在变更记录注明样本来源）。
-3. 图片可选格式（BMP/GIF/TIFF/WEBP）与 EMF/WMF：当前统一走 `ImageFallbackPolicy`，后续可接 SkiaSharp 解码附属包。
-4. 中文字体来源按 D8：宿主系统字体 + `ConversionOptions.FontDirectories`；开源 CJK 附属包待定。
-5. 脚注/尾注编号重启规则（`numRestart` ≠ `continuous`）当前仅记告警并按全文连续编号；尾注定位（`w:endnotePr` 的 `pos`）仍固定为文末单独成页。
-6. 分栏补强：不等宽分栏（`w:col` 各自宽度）当前回落等宽并告警；分栏末页等高分栏（Word 的 balance）未实现，末页仍按「先填满第一栏」排布，待真实样本确认需求。
-7. 文字环绕补强：`wrapTight`/`wrapThrough` 当前按外接矩形近似；表格单元格不参与页面避让区；仅从锚点所在行向下生效，锚点之前已排好的上文不回绕。
-8. 文档网格补强：字符网格（`snapToChars` 与 `linesAndChars` 的 `charSpace`）仅读取并告警，未实现；逐行取整未做网格原点整体对齐（首行从段前间距后的自然位置起算，段前间距非 `linePitch` 整数倍时首行可能偏离网格线）。
-9. CFF 补强：CFF-in-TTC 未支持/未测试，CFF2 可变字体明确抛错；CFF 字体夹具为 OFL 开源字体裁剪所得。
+1. 用真实 Word 样本替换 `VisualSamples` 的合成 S1–S11 并重新生成 `tests/baselines/` 基线（比对流程与阈值不变，基线更新需在变更记录注明样本来源）。
+2. 图片可选格式（BMP/GIF/TIFF/WEBP）与 EMF/WMF：当前统一走 `ImageFallbackPolicy`，后续可接 SkiaSharp 解码附属包。
+3. 中文字体来源按 D8：宿主系统字体 + `ConversionOptions.FontDirectories`；开源 CJK 附属包待定。
+4. 脚注/尾注编号重启规则（`numRestart` ≠ `continuous`）当前仅记告警并按全文连续编号；尾注定位（`w:endnotePr` 的 `pos`）仍固定为文末单独成页。
+5. 分栏补强：不等宽分栏（`w:col` 各自宽度）当前回落等宽并告警；分栏末页等高分栏（Word 的 balance）未实现，末页仍按「先填满第一栏」排布，待真实样本确认需求。
+6. 文字环绕补强：`wrapTight`/`wrapThrough` 当前按外接矩形近似；表格单元格不参与页面避让区；仅从锚点所在行向下生效，锚点之前已排好的上文不回绕。
+7. 文档网格补强：字符网格（`snapToChars` 与 `linesAndChars` 的 `charSpace`）仅读取并告警，未实现；逐行取整未做网格原点整体对齐（首行从段前间距后的自然位置起算，段前间距非 `linePitch` 整数倍时首行可能偏离网格线）。
+8. CFF 补强：CFF-in-TTC 未支持/未测试，CFF2 可变字体明确抛错；CFF 字体夹具为 OFL 开源字体裁剪所得。
+9. 表格补强：拆分行当前仅按段落行切分（嵌套表格整体不拆、`trHeight exact` 行不拆）；拆分行内单元格段落不参与页面浮动对象避让区；`keepLines`/`keepNext` 在单元格内不生效（与既有单元格行为一致）。
 
 ## 变更记录
 
@@ -44,6 +44,7 @@
 - 2026-12-28：阶段 1.8 落地文字环绕与层序：①`AnchorPosition` 增 `WrapMode`（none/square/tight/through/topAndBottom）/`WrapDistanceLeft/Top/Right/Bottom`/`BehindDoc`/`RelativeHeight`；`ContentParser.ParseAnchor` 解析 `wp:wrapNone`/`wrapSquare`/`wrapTight`/`wrapThrough`/`wrapTopAndBottom` 与 `wp:anchor@dist*`/`behindDoc`/`relativeHeight`（`wrapSquare@dist*` 优先），VML `v:shape` 解析 `mso-wrap-style`/`mso-wrap-distance-*`/`z-index`（负值视为 behindDoc）。②`LayoutEngine.SplitLines` 的整段切分重构为增量 `ParagraphLineBreaker`（`Next(availableWidth)` 逐行切分，断行/制表位/图片缩放/分隔符规则不变，`SplitLines` 作为其固定宽度包装供测量复用），`LayoutParagraph` 改为逐行取行并按需重算行区间；新增 `WrapZone`/`WrapBand`/`PendingFloat`、`ResolveWrapBand`（扣除与当前纵向带相交的避让矩形后取最宽空档，空档 < 24pt 或上下型阻挡带则把行下推到阻挡物下边界）、`RegisterWrapZone`、`WarnOnce`（`tight`/`through` 按矩形近似告警一次）；`WrapActive` 受 `_suppressWrap`（文本框、页眉页脚）与 `_renderingNotes`（注区）抑制。③`DrawLine` 浮动对象改为 `QueueAnchoredPiece` 定位并登记避让区与 `PendingFloat`，`FlushFloatingObjects` 在整页排版结束后绘制：`behindDoc` 合并到指令流最前（文字下方），其余按 `relativeHeight` 升序、同层按文档顺序追加在正文之后；`PageBuilder.Commands` 改为可替换，新增 `WrapZones`/`Floats`。④新增 `WrapAndLayerTests`（9 项：右侧/左侧四周型、上下型、tight 近似告警、VML 环绕、behindDoc 层序、relativeHeight 层序、多栏内避让仅作用于所在栏、整栏遮挡下推后分页不重叠）、S10 视觉样本与 `tests/baselines/S10-p1.png`（1 页 / 30,862 B / 字体流压缩 25,037 B、解压 244,572 B），其余基线未变。`dotnet build -c Release` 6 项目成功，`dotnet test -c Release` 81/81 通过；`link-ai-rules.mjs --check` 退出码 0。
 - 2026-12-28：阶段 1.9 落地 `w:docGrid` 行网格吸附：①`SectionModel` 增 `DocGridType`/`DocGridLinePitch`/`DocGridCharSpace` 与 `HasLineGrid`（仅 `type=lines/linesAndChars` 且 `linePitch>0` 启用，`default`/缺省无网格、`snapToChars` 仅字符网格），`DocxParser.ApplySection` 解析 `sectPr/docGrid`；`ParagraphProperties` 增可空 `SnapToGrid`（`w:pPr/w:snapToGrid`，`val=0/false/off` 为关），`StyleResolver` 沿样式链继承、`ResolvedParagraph.SnapToGrid` 缺省 true。②`LayoutEngine` 新增 `DocGridActive`（仅正文主流程 `allowPageBreak=true` 且非 `_suppressWrap`/`_renderingNotes`、节启用行网格、段落未关闭吸附）、`SnapAutoLineHeight`（向上取整为 `linePitch` 整数倍，自然行高 ≤ 一格取一格；含图片/文本框的行保持自然高度）、`ResolveLineHeight`/`EstimateLineHeight`（统一 exact/atLeast/auto 与网格规则，供 `LayoutParagraph` 逐行、`KeepLines` 整段估算与环绕纵向带估算共用）；`ReportDocGridLimitations` 对 `snapToChars` 与 `charSpace>0` 记告警。表格单元格、文本框、页眉页脚与注区不吸附（与各自高度测量保持一致）。③新增 `DocGridTests`（13 项：21pt/15.6pt 吸附、18pt 字号跨两格 42pt、`exact`/`atLeast` 不吸附、`snapToGrid=0` 紧凑并恢复、无网格/`default`/缺 `type`/`snapToChars` 不吸附、`linesAndChars` 吸附并告警、行内文本框行不吸附、表格单元格行高与行内文字仅随表格整体移动 6pt、模型字段解析）与 S11 视觉样本（`tests/baselines/S11-p1.png`，1 页 / 27,020 B / 字体流压缩 21,676 B、解压 251,264 B），其余基线未变。`dotnet build -c Release` 6 项目成功，`dotnet test -c Release` 95/95 通过；`link-ai-rules.mjs --check` 退出码 0。
 - 2026-12-28：阶段 1.10 落地 CFF/OTF 字体子集化（策略经用户确认：**紧凑子集 + 重映射**）：①新增 `Core/CffFont.cs`（只读 CFF 1.x：Name/Top DICT/String/CharStrings INDEX、`ROS` 判 CID-keyed、charset 格式 0/1/2 得 GID→CID、CFF2 抛 `ConversionException`、64 MB 上限）；`TrueTypeFont` 将 `OTTO` 识别为 CFF 并提供 `TryGetTableRange`/`GetTableData`。②`HarfBuzzNative` 新增 `hb_subset_plan_create_or_fail`/`hb_subset_plan_old_to_new_glyph_mapping`/`hb_subset_plan_execute_or_fail`/`hb_map_get` 与 `SubsetCompact`（不设 `RETAIN_GIDS`，返回子集字节与含 0 号字形的 old→new GID 映射）；实测确认 native 的 `execute_or_fail` 返回 **face 句柄** 而非 blob，须再 `hb_face_reference_blob`。③`PdfWriter.WriteCffFontObjects`：`Type0` + `CIDFontType0`（**无** `/CIDToGIDMap`）+ `/FontFile3 /Subtype /CIDFontType0C` + `/Length1` + `/W` + `/ToUnicode` + `/CIDSystemInfo`（取 CFF ROS）；`FontGroup.CodeByGlyph` 将旧 GID 映射到新 GID，再由 `CffFont.GetCid(新GID)` 得 PDF 编码（name-keyed 即新 GID，CID-keyed 经 charset 还原原 CID），内容流、`/W`、`/ToUnicode` 按新编码重排；CID 为 0、重复或缺失即抛 `ConversionException`。④实测：夹具 `Inter-Regular.otf`（22,696 B，name-keyed）PDF 3,148 B / CFF 流 1,564 B；`NotoSansCJKsc-Regular.otf`（18,112 B，CID-keyed）PDF 5,928 B / CFF 流 4,420 B；探针用完整原始 OTF，Noto Sans CJK SC（16.4 MB / 65,535 字形）PDF 7,869 B（字体流 5,678 B 压缩）、Inter（259 KB）PDF 5,671 B，文本抽取与渲染人工核对通过（对比 `RETAIN_GIDS` 子集 689,584 B 说明紧凑子集必要）。⑤新增测试夹具 `Tests/Fonts/`（含 `LICENSE-Inter.txt`、`LICENSE-Noto-CJK.txt`，SIL OFL 1.1）与 `CffFontTests`（8 项：解析识别、CFF2 报错、紧凑子集重映射、CID 保留、渲染+抽取两个写入用例、TTF+CFF 混排、DOCX 端到端）。`dotnet build -c Release` 6 项目成功，`dotnet test -c Release` 103/103 通过，S1–S11 基线未变；`link-ai-rules.mjs --check` 退出码 0。
+- 2026-12-28：阶段 1.11 落地表格行跨页拆分：①`TableLayout.LayoutTable` 在行高超过当前栏/页剩余空间时，若 `!row.CantSplit && !row.HeightExact` 走 `LayoutSplittableRow`：`BuildCellFlows` 把各单元格内容切成 `SplitSlice`（段落逐行 + 嵌套表格整体，行高/段前段后按单元格上下文计算，单元格不吸附文档网格），按剩余高度逐格贪心装入完整行，片段高度取各格最大者；`DrawRowFragment` 逐片段绘制（底纹、边框、内容），`DrawCellLine` 复用 `DrawLine` 并保持 `LayoutParagraph(allowPageBreak=false)` 的缩进/对齐/首行缩进/编号对齐；片段不跨空：单行高度的行不拆出空续段，行最小高度 `w:trHeight` 在末段补齐。②片间断栏/断页调用 `AdvanceTableArea` 重复表头；分页/分栏处不绘制片段下边框与续段上边框，左右边框与底纹连续；`MeasureRemainingRowAddedNoteHeight` 只预留剩余片段中的脚注引用。③`MeasureRowHeight` 拆出 `MeasureRowContentHeight` 供拆分判定，原有 `cantSplit`、嵌套表格与单行路径保持不变。④新增 `TableRowSplitTests`（8 项：超高行跨页拆分与坐标差/全文抽取、cantSplit 整行移页、trHeight exact 不拆、片断边框与底纹、续页重复表头、双列独立游标、双栏节续排到下一栏、嵌套表格整体不拆）。⑤**视觉基线更新（D14）**：`S2-p1.png`、`S2-p2.png` 重生成并删除 `S2-p3.png`——S2 第 22 行在页底拆为两段（首行在第 1 页、次行续第 2 页并重复表头），总页数 3→2；逐张人工核对两页，分页处无横边框、竖线与底纹连续；S2 实测 2 页 / PDF 18,689 B / 字体流压缩 10,811 B、解压 221,692 B。其余 S1、S3–S11 基线未变。`dotnet build -c Release` 6 项目成功，`dotnet test -c Release` 111/111 通过；`link-ai-rules.mjs --check` 退出码 0。
 
 ## 待确认
 

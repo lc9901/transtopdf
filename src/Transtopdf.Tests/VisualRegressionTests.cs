@@ -29,7 +29,7 @@ public sealed class VisualRegressionTests
 
     [Theory]
     [InlineData("S1", 1)]
-    [InlineData("S2", 3)]
+    [InlineData("S2", 2)]
     [InlineData("S3", 1)]
     [InlineData("S4", 2)]
     [InlineData("S5", 1)]
