@@ -1,6 +1,6 @@
 # transtopdf
 
-C# 实现的 `docx` / `pptx` / `xlsx` / `txt` → PDF 转换库，最终产物为可打包 NuGet 的 DLL。
+C# 实现的 `docx` / `pptx` / `xlsx` / `txt` / 图片（`jpg`、`png`）/ `markdown` → PDF 转换库，最终产物为可打包 NuGet 的 DLL。
 
 **核心约束**：全进程内解析与生成，不依赖 Microsoft Office、WPS、OnlyOffice、LibreOffice、COM 自动化或任何外部转换进程；PDF 必须做字体子集裁剪，不整份嵌入字体。
 
@@ -11,6 +11,8 @@ C# 实现的 `docx` / `pptx` / `xlsx` / `txt` → PDF 转换库，最终产物�
 - 阶段 2（PPTX → PDF）：**常见内容已完成**（D16）：`Transtopdf.Pptx` + `PptxConverter` 覆盖页面尺寸/顺序/隐藏页、基础形状与文本/图片/连接符、主题色与主题字体、母版/版式占位符继承、项目符号、自动调整、超链接注释、表格与组合；P1–P3 视觉基线，146/146 测试通过；低频装饰/复杂对象见 `PROGRESS.md`「未来扩展（PPTX）」。
 - 阶段 3（XLSX → PDF）：**常见内容已完成**（D17）：`Transtopdf.Xlsx` + `XlsxConverter` 覆盖工作簿/样式/共享字符串/工作表解析、列宽行高网格、自动分页与缩放、填充/边框/字体/对齐/换行、合并单元格、打印网格线与完整数字格式（日期/时间/货币/科学计数/四段式）、打印标题行列、手动分页符、页眉页脚、行列标题与居中、`shrinkToFit`/`###`/缩进/旋转、单元格图片（三种锚点与裁剪）、条件格式基础规则（`cellIs`/`colorScale`）；X1–X3 视觉基线，176/176 测试通过；低频项见 `PROGRESS.md`「未来扩展（XLSX）」。
 - 阶段 4（纯文本 TXT → PDF）：**已完成**（D18）：`Transtopdf.PlainText` + `TxtConverter` 覆盖编码探测（UTF-8/UTF-16/UTF-32/GB18030）、换行与换页符、控制字符清理、A4 固定版式（1 英寸边距/10.5pt/1.5 倍行距/4 空格制表位）、中英字体回退、按词/按字折行与超长 token 强拆、自动分页；T1 三页视觉基线，188/188 测试通过。
+- 阶段 5（图片 JPEG/PNG → PDF）：**已完成**（D19）：`Transtopdf.Image` + `ImageConverter` 覆盖一张图一页（按图片方向取 A4 横向/纵向、等比缩放居中、无页边距）、多张图片按顺序合并为一本 PDF、JPEG `/DCTDecode` 与 PNG FlateDecode 透传、非 JPEG/PNG 按 `ImageFallbackPolicy` 回退、500 页 / 100 MB 上限；I1 两页视觉基线，216/216 测试通过。
+- 阶段 6（Markdown → PDF）：**已完成**（D20）：`Transtopdf.Markdown` + `MarkdownConverter` 覆盖 GFM 常见子集（ATX/Setext 标题、段落、粗体/斜体/删除线/行内代码/链接与协议白名单、围栏代码块、有序/无序/嵌套/任务列表、引用、GFM 管道表格跨页重复表头、分隔线、独占段落本地图片）、A4 纵向版式与中英字体分段折行、编码探测复用纯文本模块；M1 两页视觉基线，216/216 测试通过。
 
 ## 技术路线
 
@@ -56,7 +58,7 @@ Windows 可用 `scripts\link-ai-rules.bat`，Linux/Git Bash 可用 `sh scripts/l
 
 ## 文档索引
 
-详见 [`doc/README.md`](doc/README.md)。关键决策见 [`doc/01-总体方案与选型.md`](doc/01-总体方案与选型.md)，DOCX 设计见 [`doc/02-DOCX转换设计.md`](doc/02-DOCX转换设计.md)，纯文本设计见 [`doc/06-纯文本转换设计.md`](doc/06-纯文本转换设计.md)，验收基线见 [`doc/03-验收样本与基线.md`](doc/03-验收样本与基线.md)。
+详见 [`doc/README.md`](doc/README.md)。关键决策见 [`doc/01-总体方案与选型.md`](doc/01-总体方案与选型.md)，DOCX 设计见 [`doc/02-DOCX转换设计.md`](doc/02-DOCX转换设计.md)，纯文本设计见 [`doc/06-纯文本转换设计.md`](doc/06-纯文本转换设计.md)，图片设计见 [`doc/07-图片转换设计.md`](doc/07-图片转换设计.md)，Markdown 设计见 [`doc/08-Markdown转换设计.md`](doc/08-Markdown转换设计.md)，验收基线见 [`doc/03-验收样本与基线.md`](doc/03-验收样本与基线.md)。
 
 ## 许可
 

@@ -83,6 +83,39 @@ public sealed class VisualRegressionTests
         AssertVisualBaselines(sampleId, pdf.ToArray(), expectedPages);
     }
 
+    /// <summary>图片阶段视觉基线：I1（多图合并：横向与纵向 A4 各一页）。</summary>
+    [Theory]
+    [InlineData("I1", 2)]
+    public void Image_Samples_MatchVisualBaselines(string sampleId, int expectedPages)
+    {
+        byte[][] images = VisualSamples.BuildImages(sampleId);
+        using var pdf = new MemoryStream();
+        ImageConverter.Convert(images, pdf);
+        AssertVisualBaselines(sampleId, pdf.ToArray(), expectedPages);
+    }
+
+    /// <summary>Markdown 阶段视觉基线：M1（标题/行内样式/列表/引用/代码块/跨页表格/图片/分隔线）。</summary>
+    [Theory]
+    [InlineData("M1", 2)]
+    public void Markdown_Samples_MatchVisualBaselines(string sampleId, int expectedPages)
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "transtopdf-visual-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            // 视觉样本中的相对路径图片：写入临时目录并作为 imageBaseDirectory 传入
+            File.WriteAllBytes(Path.Combine(dir, "figure.png"), ImageConversionTests.MakeRgbPng(48, 24));
+            using var md = VisualSamples.BuildMarkdown(sampleId);
+            using var pdf = new MemoryStream();
+            MarkdownConverter.Convert(md, pdf, imageBaseDirectory: dir);
+            AssertVisualBaselines(sampleId, pdf.ToArray(), expectedPages);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
     private void AssertVisualBaselines(string sampleId, byte[] bytes, int expectedPages)
     {
         var pages = PdfiumHelper.RenderPagesRgb(bytes, RenderDpi);

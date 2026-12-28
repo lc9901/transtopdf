@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Markdown 解析与分页布局引擎（复用纯文本编码探测）。</Description>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Transtopdf.Core\Transtopdf.Core.csproj" />
+    <!-- 复用 PlainTextEncoding（编码探测）与 WarningSink，避免两套实现漂移 -->
+    <ProjectReference Include="..\Transtopdf.PlainText\Transtopdf.PlainText.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Transtopdf" />
+    <InternalsVisibleTo Include="Transtopdf.Tests" />
+  </ItemGroup>
+</Project>

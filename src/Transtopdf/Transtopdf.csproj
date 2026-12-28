@@ -1,8 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <PackageId>Transtopdf</PackageId>
-    <Description>纯托管 C# 文档转 PDF 库：支持 DOCX/PPTX/XLSX 与纯文本 TXT，生成带字体子集裁剪的 PDF，无需 Office/WPS/OnlyOffice。</Description>
-    <PackageTags>docx;pptx;xlsx;txt;pdf;ooxml;converter;font-subsetting</PackageTags>
+    <Description>纯托管 C# 文档转 PDF 库：支持 DOCX/PPTX/XLSX、纯文本 TXT、图片（JPG/PNG 多图合一）与 Markdown，生成带字体子集裁剪的 PDF，无需 Office/WPS/OnlyOffice。</Description>
+    <PackageTags>docx;pptx;xlsx;txt;markdown;image;jpg;png;pdf;ooxml;converter;font-subsetting</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
   <ItemGroup>
@@ -17,6 +17,8 @@
     <ProjectReference Include="..\Transtopdf.Pptx\Transtopdf.Pptx.csproj" />
     <ProjectReference Include="..\Transtopdf.Xlsx\Transtopdf.Xlsx.csproj" />
     <ProjectReference Include="..\Transtopdf.PlainText\Transtopdf.PlainText.csproj" />
+    <ProjectReference Include="..\Transtopdf.Image\Transtopdf.Image.csproj" />
+    <ProjectReference Include="..\Transtopdf.Markdown\Transtopdf.Markdown.csproj" />
     <ProjectReference Include="..\Transtopdf.Pdf\Transtopdf.Pdf.csproj" />
   </ItemGroup>
 </Project>

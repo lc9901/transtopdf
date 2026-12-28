@@ -14,6 +14,10 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Transtopdf.Xlsx", "Transtop
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Transtopdf.PlainText", "Transtopdf.PlainText\Transtopdf.PlainText.csproj", "{A1B2C3D4-0009-4E5F-9A01-000000000009}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Transtopdf.Image", "Transtopdf.Image\Transtopdf.Image.csproj", "{A1B2C3D4-0010-4E5F-9A01-000000000010}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Transtopdf.Markdown", "Transtopdf.Markdown\Transtopdf.Markdown.csproj", "{A1B2C3D4-0011-4E5F-9A01-000000000011}"
+EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Transtopdf", "Transtopdf\Transtopdf.csproj", "{A1B2C3D4-0004-4E5F-9A01-000000000004}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Transtopdf.Tests", "Transtopdf.Tests\Transtopdf.Tests.csproj", "{A1B2C3D4-0005-4E5F-9A01-000000000005}"
@@ -50,6 +54,14 @@ Global
                 {A1B2C3D4-0009-4E5F-9A01-000000000009}.Debug|Any CPU.Build.0 = Debug|Any CPU
                 {A1B2C3D4-0009-4E5F-9A01-000000000009}.Release|Any CPU.ActiveCfg = Release|Any CPU
                 {A1B2C3D4-0009-4E5F-9A01-000000000009}.Release|Any CPU.Build.0 = Release|Any CPU
+		{A1B2C3D4-0010-4E5F-9A01-000000000010}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{A1B2C3D4-0010-4E5F-9A01-000000000010}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{A1B2C3D4-0010-4E5F-9A01-000000000010}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{A1B2C3D4-0010-4E5F-9A01-000000000010}.Release|Any CPU.Build.0 = Release|Any CPU
+		{A1B2C3D4-0011-4E5F-9A01-000000000011}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{A1B2C3D4-0011-4E5F-9A01-000000000011}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{A1B2C3D4-0011-4E5F-9A01-000000000011}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{A1B2C3D4-0011-4E5F-9A01-000000000011}.Release|Any CPU.Build.0 = Release|Any CPU
 		{A1B2C3D4-0004-4E5F-9A01-000000000004}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
 		{A1B2C3D4-0004-4E5F-9A01-000000000004}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{A1B2C3D4-0004-4E5F-9A01-000000000004}.Release|Any CPU.ActiveCfg = Release|Any CPU

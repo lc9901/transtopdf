@@ -12,5 +12,6 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Transtopdf" />
     <InternalsVisibleTo Include="Transtopdf.Tests" />
+    <InternalsVisibleTo Include="Transtopdf.Markdown" />
   </ItemGroup>
 </Project>

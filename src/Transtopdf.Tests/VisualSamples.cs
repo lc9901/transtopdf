@@ -1421,4 +1421,153 @@ internal static class VisualSamples
         byte[] bytes = new UTF8Encoding(false).GetBytes(sb.ToString());
         return new MemoryStream(bytes);
     }
+
+    // ---------------- 阶段 5：图片样本 ----------------
+
+    /// <summary>阶段 5 图片样本 I1：多图合并为一本 PDF（第 1 页横向 A4，第 2 页纵向 A4）。</summary>
+    public static byte[][] BuildImages(string sampleId)
+    {
+        if (sampleId != "I1")
+            throw new ArgumentOutOfRangeException(nameof(sampleId), sampleId, "未知图片样本编号。");
+        return new[] { MakeCoverPng(420, 260), MakeChartPng(300, 420) };
+    }
+
+    /// <summary>合成"封面扫描件"：深蓝横幅 + 金色竖条 + 文本行占位条 + 底部页码条。</summary>
+    private static byte[] MakeCoverPng(int width, int height)
+    {
+        byte[] rgb = new byte[width * height * 3];
+        for (int y = 0; y < height; y++)
+        {
+            for (int x = 0; x < width; x++)
+            {
+                byte r = 250, g = 250, b = 248;
+                if (y < 34) { r = 31; g = 78; b = 121; }
+                else if (x < 10) { r = 191; g = 143; b = 0; }
+                else if (y is >= 52 and < 66 && x is > 26 and < 300) { r = 70; g = 78; b = 88; }
+                else if (y is >= 80 and < 88 && x is > 26 and < 380) { r = 150; g = 158; b = 168; }
+                else if (y is >= 96 and < 104 && x is > 26 and < 360) { r = 150; g = 158; b = 168; }
+                else if (y is >= 112 and < 120 && x is > 26 and < 390) { r = 150; g = 158; b = 168; }
+                else if (y is >= 140 and < 196 && x is > 26 and < 394) { r = 210; g = 226; b = 240; }
+                else if (y is >= 152 and < 184 && x is > 38 and < 382) { r = 47; g = 102; b = 144; }
+                else if (y >= 236) { r = 228; g = 232; b = 236; }
+                int i = (y * width + x) * 3;
+                rgb[i] = r;
+                rgb[i + 1] = g;
+                rgb[i + 2] = b;
+            }
+        }
+        return TestPng.EncodeRgb(width, height, rgb);
+    }
+
+    /// <summary>合成"纵向柱状图扫描件"：米色底、网格线、三组柱形与坐标轴。</summary>
+    private static byte[] MakeChartPng(int width, int height)
+    {
+        byte[] rgb = new byte[width * height * 3];
+        for (int y = 0; y < height; y++)
+        {
+            for (int x = 0; x < width; x++)
+            {
+                byte r = 252, g = 250, b = 244;
+                // 网格线
+                if ((y - 60) % 40 == 0 && x is >= 40 and <= 270) { r = 215; g = 212; b = 205; }
+                if ((x - 40) % 46 == 0 && y is >= 60 and <= 340) { r = 226; g = 223; b = 216; }
+                // 顶部标题条
+                if (y is >= 18 and < 32 && x is > 40 and < 200) { r = 70; g = 78; b = 88; }
+                // 柱形：起点 y=340，向上
+                int bar = (x - 52) / 56;
+                int barX = (x - 52) % 56;
+                int barTop = bar switch { 0 => 260, 1 => 180, 2 => 120, 3 => 220, _ => 999 };
+                if (bar is >= 0 and <= 3 && barX < 32 && y <= 340 && y >= barTop)
+                {
+                    (r, g, b) = bar switch
+                    {
+                        0 => ((byte)96, (byte)165, (byte)227),
+                        1 => ((byte)255, (byte)176, (byte)87),
+                        2 => ((byte)110, (byte)200, (byte)140),
+                        _ => ((byte)226, (byte)120, (byte)110),
+                    };
+                }
+                // 坐标轴
+                if (x == 40 && y is >= 60 and <= 340) { r = 80; g = 84; b = 90; }
+                else if (y == 340 && x is >= 40 and <= 270) { r = 80; g = 84; b = 90; }
+                int i = (y * width + x) * 3;
+                rgb[i] = r;
+                rgb[i + 1] = g;
+                rgb[i + 2] = b;
+            }
+        }
+        return TestPng.EncodeRgb(width, height, rgb);
+    }
+
+    // ---------------- 阶段 6：Markdown 样本 ----------------
+
+    /// <summary>
+    /// M1：阶段 6 Markdown 样本——标题（一级带分隔线、二级、三级）、段落行内样式、无序/嵌套/有序/任务列表、
+    /// 引用块、围栏代码块、跨页重复表头的 GFM 表格、本地 PNG 图片、分隔线与软换行。
+    /// 图片引用 figure.png（测试时写入临时目录作为 imageBaseDirectory）。
+    /// </summary>
+    public static MemoryStream BuildMarkdown(string sampleId)
+    {
+        if (sampleId != "M1")
+            throw new ArgumentOutOfRangeException(nameof(sampleId), sampleId, "未知 Markdown 样本编号。");
+
+        var sb = new StringBuilder();
+        sb.AppendLine("# Transtopdf Markdown 转换样例");
+        sb.AppendLine();
+        sb.AppendLine("本样例覆盖 **粗体**、*斜体*、~~删除线~~、`行内代码` 与 [超链接](https://example.com/docs)，用于人工核对版式与字体。");
+        sb.AppendLine("第二行软换行用来验证中英文混排：Markdown is converted to PDF fully in-process.");
+        sb.AppendLine();
+        sb.AppendLine("## 一、列表与引用");
+        sb.AppendLine();
+        sb.AppendLine("- 无序列表第一项：文字按可用宽度自动折行，续行与文本起点对齐，项目符号位于左侧。");
+        sb.AppendLine("- 第二项包含嵌套列表：");
+        sb.AppendLine("  - 子项 A：缩进一级，使用空心圆符号");
+        sb.AppendLine("  - 子项 B：同样缩进一级");
+        sb.AppendLine("- 第三项");
+        sb.AppendLine();
+        sb.AppendLine("3. 有序列表从 3 开始编号");
+        sb.AppendLine("4. 有序列表第二项");
+        sb.AppendLine();
+        sb.AppendLine("- [ ] 待办：补充真实业务样本");
+        sb.AppendLine("- [x] 已完成：TXT / 图片 / Markdown 转换");
+        sb.AppendLine();
+        sb.AppendLine("> 引用块：设计目标是覆盖 90% 常见 Markdown 文档，复杂语法按纯文本降级并记录告警。");
+        sb.AppendLine();
+        sb.AppendLine("## 二、代码块");
+        sb.AppendLine();
+        sb.AppendLine("```csharp");
+        sb.AppendLine("// 全进程内解析，不调用任何外部转换工具");
+        sb.AppendLine("var pages = new MarkdownLayoutEngine(document, fonts, warnings, options, dir).Layout();");
+        sb.AppendLine("    // 缩进与空行原样保留");
+        sb.AppendLine();
+        sb.AppendLine("return PdfWriter.Write(pages);");
+        sb.AppendLine("```");
+        sb.AppendLine();
+        sb.AppendLine("## 三、表格（跨页重复表头）");
+        sb.AppendLine();
+        sb.AppendLine("| 序号 | 能力 | 状态 | 说明 |");
+        sb.AppendLine("|:---:|:---|:---:|:---|");
+        for (int i = 1; i <= 30; i++)
+        {
+            string ability = (i % 5) switch
+            {
+                1 => "标题与段落",
+                2 => "列表与引用",
+                3 => "代码块",
+                4 => "表格与对齐",
+                _ => "链接与图片",
+            };
+            sb.AppendLine($"| {i} | {ability} | 完成 | 第 {i} 行用于验证表格跨页时重复表头与单元格边框 |");
+        }
+        sb.AppendLine();
+        sb.AppendLine("![示意插图](figure.png)");
+        sb.AppendLine();
+        sb.AppendLine("---");
+        sb.AppendLine();
+        sb.AppendLine("### 结束语");
+        sb.AppendLine();
+        sb.AppendLine("以上为 Markdown 转换的常规能力覆盖；数学公式、HTML 块与脚注等低频语法列为未来扩展。");
+
+        return new MemoryStream(new UTF8Encoding(false).GetBytes(sb.ToString()));
+    }
 }

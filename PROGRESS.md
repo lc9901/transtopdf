@@ -9,17 +9,19 @@
 | 阶段 2：PPTX → PDF | **常见内容已完成（D16）** | 2.1 基础渲染 + 2.2 主题/母版/版式继承 + 2.3a 表格 (`a:tbl`) 与组合 (`p:grpSp`) 均落地；`PptxConverter`、`Transtopdf.Pptx`、P1–P3 视觉基线，146/146 测试通过；剩余低频项列于「未来扩展（PPTX）」P1–P11，不再占用本轮排期 |
 | 阶段 3：XLSX → PDF | **常见内容已完成（D17）** | 3.1–3.3 全部落地：`Transtopdf.Xlsx`、`XlsxConverter`、`XlsxParser`/`XlsxLayoutEngine`/`NumberFormatter`；网格/样式/合并/打印设置/完整数字格式/打印标题/页眉页脚/图片（三锚点与裁剪）/条件格式（`cellIs`/`colorScale`）/富文本纯文本；X1–X3 视觉基线，176/176 测试通过；剩余低频项见「未来扩展（XLSX）」 |
 | 阶段 4：TXT → PDF | **已完成（D18）** | 4.x 一轮落地：`Transtopdf.PlainText` + `TxtConverter`，编码探测（BOM/UTF-16 启发/严格 UTF-8/GB18030/Latin-1）、换行与换页符、控制字符清理、A4 固定版式（1 英寸边距/10.5pt/1.5 倍行距/4 空格制表位）、中英字体回退、按词/按字/超长 token 强拆折行、自动分页；T1 三页视觉基线，188/188 测试通过 |
+| 阶段 5：图片（JPEG/PNG）→ PDF | **已完成（D19）** | `Transtopdf.Image` + `ImageConverter`：一张一页、按方向取 A4 纵向/横向、等比缩放居中、多张图片合并为一本 PDF、JPEG/PNG 透传、非 JPEG/PNG 按 `ImageFallbackPolicy`、500 页/100 MB 上限；I1 两页视觉基线，216/216 测试通过 |
+| 阶段 6：Markdown → PDF | **已完成（D20）** | `Transtopdf.Markdown` + `MarkdownConverter`：GFM 子集（标题/段落/强调/行内代码/链接/自动链接/围栏代码块/列表与任务列表/引用/管道表格/分隔线/独占图片）、A4 版式与中英字体分段折行、跨页重复表头、编码探测复用 PlainText；M1 两页视觉基线，216/216 测试通过 |
 
 ## 下一步
 
-1. 阶段 4（TXT，D18）已完成并验证：`Transtopdf.PlainText` + `TxtConverter` + `TxtConverterTests` 11 项 + T1 三页基线，188/188 测试通过。无排期内下一阶段，如继续投入候选顺序（待用户确认）：
-   - a) **图片（JPG/PNG）→ PDF**：一图一页按 DPI 定位，复用 `PdfImageSource`/`DrawImageCommand` 与写入器透传，成本低；
-   - b) **CSV/TSV → PDF**：读取分隔符文件复用 XLSX 网格布局或轻量表格排版；
-   - c) **HTML → PDF**：知识库富文本导出最常见，但需简化 HTML/CSS 排版引擎，成本最高；
-   - d) **真实样本验收**：真实 docx/pptx/xlsx 替换合成样本并重生成 `tests/baselines/`（D14，逐张人工核对）；
+1. 阶段 5（图片）与阶段 6（Markdown）已完成并验证：`Transtopdf.Image` + `ImageConverter`、`Transtopdf.Markdown` + `MarkdownConverter`，`ImageConverterTests` 8 项 + `MarkdownConverterTests` 18 项 + I1/M1 视觉基线，全量 216/216 通过。当前无已确认的下一阶段，候选（待用户确认）：
+   - a) **CSV/TSV → PDF**：不引入 CsvHelper（自行解析引号/转义/分隔符），表格排版可复用 Markdown 表格成块或 XLSX 网格布局；
+   - b) **HTML → PDF**：知识库富文本导出最常见，但需简化 HTML/CSS 排版引擎，成本最高，可只做常见子集（标题/段落/列表/表格/加粗斜体/链接/图片）；
+   - c) **图片能力补强**：多图排版（N-up/拼接）、DPI 与页边距选项、EXIF 方向校正、BMP/GIF/TIFF/WebP（可选 SkiaSharp）；
+   - d) **真实样本验收**：真实 docx/pptx/xlsx/txt/md 替换合成样本并重生成 `tests/baselines/`（D14，逐张人工核对）；
    - e) **TTC 非 0 face 专项**：修 `PdfWriter.WriteFontObjects` 的 RETAIN_GIDS 校验与子集 cmap 不一致（真机宋体/Calibri 常用，优先级高）；
-   - f) **各格式扩展项**：见「未来扩展（DOCX / PPTX / XLSX / TXT）」。
-2. 阶段 3.3（已完成）：`Model` 增 `DrawingAnchorModel`/`ConditionalFormatRule`/`DxfStyle`；`XlsxParser` 增 `ParseDrawings`（三锚点 + `a:srcRect` + `ImageFallbackPolicy`）、`ParseConditionalFormats`（`cellIs`/`colorScale`）与 `dxfs` 解析；`XlsxLayoutEngine` 增 `DrawImages`/`BuildConditionals`/`ApplyConditionalStyle`；测试 8 项、X3 视觉样本。
+   - f) **各格式扩展项**：见「未来扩展（DOCX / PPTX / XLSX / TXT / 图片 / Markdown）」。
+2. （阶段 3.3 已完成）：`Model` 增 `DrawingAnchorModel`/`ConditionalFormatRule`/`DxfStyle`；`XlsxParser` 增 `ParseDrawings`（三锚点 + `a:srcRect` + `ImageFallbackPolicy`）、`ParseConditionalFormats`（`cellIs`/`colorScale`）与 `dxfs` 解析；`XlsxLayoutEngine` 增 `DrawImages`/`BuildConditionals`/`ApplyConditionalStyle`；测试 8 项、X3 视觉样本。
 3. （3.2 已完成）`NumberFormatter`、打印标题行列、`rowBreaks`/`colBreaks`、`headerFooter`、`printOptions`（`headings`/居中）、`shrinkToFit`/`###`/缩进/旋转均已落地；`XlsxConverterTests` 19 项、X2 视觉样本 2 页基线已入库。
 4. （3.1 已完成）`Transtopdf.Xlsx` + `XlsxConverter` + `XlsxParser`/`XlsxLayoutEngine` + `RawXlsx`/`XlsxConverterTests`/X1 基线均已落地；`scale`、`fitToPage`/`fitToWidth`/`fitToHeight`、`pageOrder`、`printArea`、打印网格线、隐藏行列、合并单元格、基础数字格式在 3.1 提前实现。
 
@@ -85,6 +87,25 @@
 | TX3 | 页码与页眉页脚 | 当前不绘制；可复用 `DrawTextCommand` 与页眉页脚分层（参考 XLSX `DrawHeaderFooter`） |
 | TX4 | 编码误判改进 | 无 BOM UTF-16 纯中文、极少数 GBK 恰为合法 UTF-8 的误判；如需可引入字符频率统计模型（不引第三方检测库） |
 
+## 未来扩展（图片，2026-12-28 按 D19 转入）
+
+| 编号 | 方向 | 当前状态与后续做法 |
+|---|---|---|
+| IM1 | 更多位图格式 | 当前仅 JPEG/PNG（其余按 `ImageFallbackPolicy` 跳过/抛错）；BMP/GIF/TIFF/WebP 需可选 SkiaSharp 解码，隔行 PNG 由 `PngImageReader` 扩展支持 |
+| IM2 | 多图排版 | 当前严格一张一页；N-up 拼版、长图拼接、封面/目录页、图片清单打印可按 `ImageLayoutEngine` 扩展 |
+| IM3 | 页面与方向选项 | 纸张、页边距、DPI、旋转角度、EXIF Orientation 校正当前均固定或缺省（EXIF 未读取）；如需可配置，在 `ImageLayoutEngine` 增加选项（`ConversionOptions` 新增字段属公开 API 审批项） |
+| IM4 | 透明与重采样 | 图片字节原样透传，不做重采样与透明背景合成（PNG 透明经 `/SMask` 保留） |
+
+## 未来扩展（Markdown，2026-12-28 按 D20 转入）
+
+| 编号 | 方向 | 当前状态与后续做法 |
+|---|---|---|
+| MD1 | 扩展语法 | 数学公式（LaTeX）、脚注 `[^1]`、引用式链接 `[text][id]` + 定义、定义列表、目录 `[TOC]` 当前未支持（按普通文本或忽略处理）；如需按块模型扩展 |
+| MD2 | HTML 与内联图片 | HTML 块跳过并告警、不做内联 HTML 渲染；行内图片（非独占段落）按替代文本输出并告警，后续可并入行内原子对象参与折行 |
+| MD3 | 代码高亮与主题 | 围栏代码块统一等宽 9pt + 浅灰底纹，无语法高亮；如需可加可选着色器（不引第三方高亮库，保持零依赖） |
+| MD4 | 版式选项 | 纸张/边距/正文字号/行距/代码字体当前为固定常量；如需可配置需扩展 `ConversionOptions`（公开 API 审批项） |
+| MD5 | 真实样本基线 | M1 为 `VisualSamples.BuildMarkdown` 合成样本；取得真实 README/知识库导出 md 后替换并重生成基线（D14 流程不变） |
+
 ## 变更记录
 
 - 2026-12-27：完成 `.ai/rules.md`（裁剪自 `pderreader_web/.ai`，剔除前端与旧项目专属规则，新增本项目红线、字体裁剪硬指标、许可红线、分层架构约束）。
@@ -118,6 +139,8 @@
 - 2026-12-28：阶段 3.3 落地 XLSX 图片与条件格式（按 D17「90% 常见场景」标准收口）：①`Model` 新增 `DrawingAnchorKind`/`DrawingAnchorModel`（0 起列行 + pt 偏移/尺寸，`PdfImageSource` + `ImageCrop`）、`DxfStyle`、`ConditionalFormatKind`/`ColorScaleStop`/`ConditionalFormatRule`，`SheetModel` 增 `Drawings`/`ConditionalFormats`，`StyleTable` 增 `Dxfs`。②`XlsxParser` 新增 `ParseDrawings`：经 `x:drawing@r:id` 取 `DrawingsPart`，解析 `xdr:twoCellAnchor`/`oneCellAnchor`/`absoluteAnchor`（`from`/`to` 的 `col/colOff/row/rowOff` 与 `pos`/`ext` 均为**子元素**，EMU÷12700），`xdr:pic` 经 `a:blip@r:embed` 读 `ImagePart`（JPEG/PNG 透传，其他按 `ImageFallbackPolicy` 跳过/抛错），`a:srcRect` 千分比 → `ImageCrop`；`xdr:sp`/`graphicFrame`/`grpSp`/`cxnSp` 告警跳过；图片锚点参与已用范围扩展（与 Excel 打印一致）。`ParseConditionalFormats` 解析 `conditionalFormatting@sqref`（空格分隔多区域、单格与区域）与 `cfRule`：`cellIs`（阈值支持数值字面量/单元格引用，运算符 gt/lt/ge/le/eq/ne/between/notBetween，dxf 取填充 + 字体颜色）、`colorScale`（2/3 档 `min/max/num/percent/percentile` 阈值与 RGB 色插值），其他类型与非法 dxf 告警忽略；`ParseStyles` 解析 `dxfs`（填充取 `patternFill/bgColor`）。顺带移除 3.1 遗留的两条过时告警（页眉页脚/分页符「后续支持」与绘图对象「暂不支持」）。③`XlsxLayoutEngine` 新增 `DrawImages`（按正文块定位、缩放、裁剪、在单元格之上绘制，跨分页边界告警）与 `BuildConditionals`/`ApplyConditionalStyle`（逐格覆盖填充/字体色，`percentile` 按区域内数值排序插值、`ColorScaleColor` 线性 RGB 插值）；`DrawBlock` 两处单元格绘制接入条件格式覆盖。④`RawXlsx` 支持 `DrawingXml`/`ImageBytes`（`xl/drawings/drawing1.xml`、sheet/drawing rels、`xl/media/image1.png`）；`XlsxConverterTests` 新增 8 项（三锚点与裁剪解析、图片缩放/坐标/裁剪、不支持格式的 `ImageFallbackPolicy`、形状/图表告警跳过、`cellIs` 填充与字体色、`between` 与单元格引用阈值、`colorScale` 插值、不支持条件格式类型告警）；X3 视觉样本（经营看板：8 行产品数据、标题合并、图片 `F2:G4`、`cellIs >900` 红底深红字、达成率三色色阶、合计行、页脚），基线 `tests/baselines/X3-p1.png`（1240×1754）已人工核对（条件格式高亮与色阶方向正确、图片位于 F2:G4 且不遮挡文字、合计行数字格式正确）。⑤X3 实测：1 页 / PDF 49,008 B / 字体流压缩 41,012 B、解压 489,512 B / 1240×1754，X1、X2 基线未变。`dotnet build -c Release` 8 项目成功，`dotnet test -c Release` 176/176 通过（146 + 27 + 3）；`link-ai-rules.mjs --check` 退出码 0。
 - 2026-12-28：阶段 4 落地纯文本（TXT）转换（用户确认 D18：引入 `System.Text.Encoding.CodePages` 8.0.0（MIT）并新建 `Transtopdf.PlainText` 项目）：①新增 `src/Transtopdf.PlainText`（`Model.cs`、`PlainTextEncoding.cs`、`PlainTextParser.cs`、`PlainTextLayoutEngine.cs`）并入 sln，Core 增加 `InternalsVisibleTo Transtopdf.PlainText`，主包引用并新增 `TxtConverter` 门面（`Convert(Stream,Stream,ConversionOptions?)`/`ConvertAsync`/`Convert(string,string)`）；`Directory.Packages.props` 增 `System.Text.Encoding.CodePages` 版本（项目名与命名空间最终定为 `Transtopdf.PlainText`，避免 `Transtopdf.Text` 遮蔽 OpenXml 的 `Text` 类导致测试项目 CS0118）。②`PlainTextEncoding`：静态注册 `CodePagesEncodingProvider`，探测顺序 BOM（UTF-32 LE 需先于 UTF-16 LE）→ 无 BOM UTF-16 的 NUL 分布启发 → 严格 UTF-8 → GB18030 → Latin-1 兜底并告警。③`PlainTextParser`：读入上限 50 MB（超限抛 `ConversionException`）、统一 CRLF/CR/LF、`\f` 结束非空行并标记下一起新页（行首/文首 `\f` 不产生空行）、移除除 `\t`/`\n`/`\f` 外控制字符并告警、行数上限 20 万截断告警、文末换行不补空行。④`PlainTextLayoutEngine`：A4 纵向 595.28×841.89、四边 72pt、10.5pt、1.5 倍行距（44 行/页）、基线行顶下 1.1×字号、制表位 4 空格宽（按折行前宽度对齐）、页数上限 500；按中文/西文分段选字体（请求字体无 CJK 时回退 SimHei）、空白/词/单字 token 化，英文按词换行、中文按字断行、超长 token 保留代理对按字符强拆、行尾空白裁掉、行首缩进保留、空行占行高；同字体相邻片段合并为一条 `DrawTextCommand`，切字体先存宽度再推进 `cursorX`；空文档输出 1 页空白页。⑤`TxtConverterTests` 11 项（UTF-8 端到端抽取与字体流体积、异步转换、编码探测 UTF-8 有/无 BOM/UTF-16 LE·BE 带 BOM 与无 BOM 启发/UTF-32 LE/GB18030、换行/换页符/控制字符/尾随换行、默认版式坐标与 Arial→SimHei 回退、默认 SimHei 单字体合并、按词/按字/超长 URL 强拆、制表位与缩进、自动分页与页首基线、空输入单空白页与空行占位、安全上限 50MB/20 万行/500 页）与 T1 视觉样本（会议纪要，UTF-8：中文段落、编码表、英文段折行、长 URL 断开、两级 Tab 缩进、`\f` 强制分页、50 条逐行内容跨第 2/3 页自动分页）；基线 `tests/baselines/T1-p1.png`、`T1-p2.png`、`T1-p3.png`（1240×1754）已逐张人工核对（首轮第 2 页 30 条未溢出，改为 50 条后第 2 页 44 行、第 3 页 9 行）。⑥T1 实测：3 页 / PDF 43,837 B / 字体流压缩 34,753 B、解压 270,136 B / 1240×1754；S1–S11、P1–P3、X1–X3 基线未变。`dotnet build -c Release` 9 项目成功，`dotnet test -c Release` 188/188 通过（146 + 27 + 3 + 11 + 1）；同步 `doc/06`、`doc/01`（D18 与 §4.4）、`doc/03`（T1 与 §4.15）、`doc/README.md`、`README.md`、`.ai/modules/plaintext.md`、`.ai/rules.md`（依赖、分层、阶段推进、子规则索引）；`link-ai-rules.mjs --check` 退出码 0。
 
+- 2026-12-28：阶段 5 与阶段 6 落地（用户确认：图片可多图合成一本 PDF，先只支持 JPG/PNG；并做 Markdown，D19/D20）：①新增 `src/Transtopdf.Image`（`Model.cs` 的 `WarningSink`/`ImageInput`（`MaxImageBytes = 100 MB`）、`ImageLayoutEngine.cs`（`A4Width/A4Height`、`MaxPages = 500`，`PixelWidth > PixelHeight` 用横向 A4、`scale = min(pageW/pixelW, pageH/pixelH)` 等比居中，`PdfImageSource.TryCreate` 识别 JPEG/PNG，不支持按 `ImageFallbackPolicy` 抛错或告警跳过，全部不可用抛 `ConversionException`））与 `ImageConverter` 门面（流/字节列表/单文件/文件列表 + 异步，一张一页、多图按序合并）。②新增 `src/Transtopdf.Markdown`（`MarkdownModel.cs`：`MdBlock` 派生记录（段落/标题/代码块/分隔线/图片块/引用/列表/列表项/表格/单元格）、`MdRun`/`MdRunFlags`（`Bold/Italic/Code/Strike/CodeBlock`）；`MarkdownParser.cs`：块级按 fence→ATX→分隔线→引用→列表→GFM 表格→独占图片→HTML 块（跳过告警）→段落（含 Setext）顺序解析、前导 tab 展开、CJK 软换行拼接/英文补空格、硬换行 `"\n"`、有序列表起始编号取首项、列表/表格/行内（转义、行内代码、链接 `LinkUriPolicy` 白名单、自动链接、`<br>`、`*`/`_`/`~~` 强调、`snake_case` 不作斜体、run 合并）与安全上限 `MaxInputBytes = 50 MB`/`MaxBlocks = 100_000`/`MaxNesting = 8`（超深按纯文本降级））与 `MarkdownLayoutEngine.cs`（A4 纵向 `MarginX = 60`、上下 64、正文 10.5pt ×1.7、`BaselineFactor = 1.08`、`MaxPages = 500`；标题 19/16/14/12.5/11.5/11pt 与 H1/H2 下划线、列表悬挂缩进 `ListIndent = 18`、引用竖线与灰字、围栏代码块 `Courier New` 9pt 整块底纹、行内代码 0.92 倍与 `InlineCodeColor`（`CodeBlock` 标志避免重复画底色与二次缩小）、表格按自然宽度比例列宽/最小 32pt/跨页重复表头、独占段落本地图片 96 DPI 只缩小不放大居中、远程/无基准目录/非 JPEG-PNG 降级 `[图片] alt`、软换行 CJK 逐字与英文整词、同字体相邻 piece 合并 `DrawTextCommand`、链接按行合并 `PdfLinkAnnotation`）；主包新增 `ImageConverter.cs`、`MarkdownConverter.cs`；`Transtopdf.sln` 增两个项目（GUID 0010/0011），主包 csproj 引用两者并更新 `Description`/`PackageTags`，Core 与 PlainText 增 `InternalsVisibleTo Transtopdf.Markdown`。③新增 `ImageConverterTests` 8 项与 `MarkdownConverterTests` 18 项（首轮修正 6 处：`CodeBlock` 标志、有序起始编号、代码字体断言 `CourierNew`、图片居中坐标与字号等），全量 `dotnet test -c Release` 216/216 通过（阶段 4 的 188 项 + `ImageConverterTests` 8 项 + `MarkdownConverterTests` 18 项 + I1/M1 视觉回归 2 项）。④新增视觉样本 I1（多图合一：横向 A4 封面图 + 纵向 A4 柱状图）与 M1（Markdown 版式两页）及基线 `tests/baselines/I1-p1/p2.png`、`M1-p1/p2.png`，均逐张人工核对：I1 两页方向/比例/居中正确、无字体流；M1 标题层级与分隔线、行内样式、列表符号与悬挂缩进、引用竖线、代码块底纹与等宽字体、表格表头底纹/边框/对齐与第 2 页重复表头、图片居中、分隔线均正确。⑤实测：I1 2 页 / 7,041 B / 字体流 0 B / 1754×1240 与 1240×1754；M1 2 页 / 40,752 B / 字体流压缩 29,695 B、解压 263,396 B / 1240×1754；S1–S11、P1–P3、X1–X3、T1 基线未变。⑥同步新增 `doc/07-图片转换设计.md`、`doc/08-Markdown转换设计.md`、`.ai/modules/image.md`、`.ai/modules/markdown.md`；更新 `doc/README.md`、`doc/01`（D19/D20、阶段 5/6、§4.5/§4.6）、`doc/03`（I1/M1 与 §4.16/§4.17、功能断言 13/14）、`README.md`、`.ai/rules.md`。
+
 ## 待确认
 
 - 中文字体来源：默认宿主系统字体（已按 D8 采用），是否额外提供开源 CJK 字体附属包（SIL OFL）待后续决定，不阻塞编码。
@@ -133,6 +156,10 @@
 - XLSX 边界：公式只取缓存值 `v`，无缓存值按空单元格并告警（不实现公式求值引擎）；3.1 采用内部安全上限（单元格 500,000、单表 200,000 行、500 页、单页 200,000 绘制指令），是否提升为 `ConversionOptions` 新选项待真实样本评估；3.3 图片仅 JPEG/PNG（其他按 `ImageFallbackPolicy` 跳过/抛错）、`absoluteAnchor` 在非 A1 起点打印区域跳过、图片跨分页边界整幅绘制（无裁剪路径）、条件格式仅 `cellIs`/`colorScale` 且颜色仅取 RGB、阈值仅数值字面量与单元格引用、富文本按纯文本拼接；图表/形状/文本框/组合告警跳过；`&F` 文件名代码暂以占位「工作簿」输出、`_xlnm.Print_Titles` 仅支持起始行/起始列（否则告警忽略）、`textRotation` 90°/-90° 按逐字竖排近似（均有去重告警）；剩余项见「未来扩展（XLSX）」X1–X7。
 
 - TXT 边界（D18）：版式固定为 A4 纵向 / 1 英寸边距 / `DefaultFontFamily`（缺省 SimHei）10.5pt / 1.5 倍行距 / 4 空格制表位，未暴露为 `ConversionOptions` 选项（如需自定义见「未来扩展（TXT）」TX1）；不解析 Markdown/CSV 结构化排版；无 BOM 的 UTF-16 靠 NUL 分布启发（纯中文无 BOM 可能失效）；极少数 GBK 字节序列恰好构成合法 UTF-8 时会误判为 UTF-8；制表位按折行前逻辑行宽度展开（折行后不重算）；`\f` 触发新页，文首/连续 `\f` 不产生空白页；上限 50 MB 输入、20 万行、500 页。
+
+- 图片边界（D19）：仅 JPEG 与 PNG（PNG 限 8-bit 非隔行；隔行/16-bit PNG 与 BMP/GIF/TIFF/WebP 等走 `ImageFallbackPolicy`）；严格一张一页、按方向取 A4 横向/纵向、无页边距/DPI/旋转/EXIF 方向校正；不做多图排版（N-up/拼接）、不做重采样与透明合成；上限 500 页、单张 100 MB；全部图片不可用抛 `ConversionException`；剩余项见「未来扩展（图片）」IM1–IM4。
+
+- Markdown 边界（D20）：只实现 GFM 常见子集（引用式链接、脚注、数学公式、定义列表、目录、内联 HTML 渲染未支持；HTML 块跳过并告警）；行内图片（非独占段落）按替代文本输出并告警；本地图片仅相对 `imageBaseDirectory`/源 md 所在目录或绝对路径，远程与 `data:` 跳过；非 JPEG/PNG 默认告警跳过（`Throw` 策略抛错）；链接协议限 http/https/mailto；表格多余列忽略；超过 8 层嵌套按纯文本降级；版式为固定常量（A4、左右 60/上下 64、10.5pt ×1.7、代码 `Courier New` 9pt）未暴露为选项；上限 50 MB 输入、10 万块、500 页；剩余项见「未来扩展（Markdown）」MD1–MD5。
 
 ## 协作约定
 
