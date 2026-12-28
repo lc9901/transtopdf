@@ -57,7 +57,7 @@
 
 - **2.1（已实现，2026-12-28）**：`presentation.xml`（`sldSz`、顺序、隐藏）、`slideN.xml`、图片 part；纯色/图片背景；`p:sp` 矩形与文本框基础排版、`p:pic` JPEG/PNG、直线；`PptxConverter` 门面；`RawPptx` 构造器、`PptxConverterTests` 与 P1 视觉样本。
 - **2.2（已实现，2026-12-28）**：`SlideStyleResolver` 解析 `theme1.xml`（`clrScheme`/`fontScheme`/`fmtScheme`）、`p:clrMap`/`p:clrMapOvr`、`schemeClr` 变换与主题字体；`slide`→`layout`→`master` 背景/`bgRef`、占位符几何/`bodyPr`/`lstStyle`/`p:style` 与 `p:txStyles` 继承；项目符号/自动编号、多级缩进、百分比段距、`normAutofit`、`a:hlinkClick` 链接注释；`PptxStyleTests` 13 项与 P2 视觉样本。
-- **2.3a（D16 常见项，待做）**：`a:tbl` 单元格排版（列宽、行高自动增高、边框底纹、`gridSpan`/`rowSpan`）、`p:grpSp` 子坐标变换（`chOff`/`chExt`），新增 P3 视觉样本；不扩展 Core IR。
+- **2.3a（已实现，2026-12-28）**：`a:tbl` 单元格排版（列宽、行高自动增高、边框底纹、`gridSpan`/`rowSpan`/`hMerge`/`vMerge`）、`p:grpSp` 子坐标变换（`chOff`/`chExt` 等比缩放子坐标与字号），`PptxTableAndGroupTests` 5 项与 P3 视觉样本；不扩展 Core IR。注意：`hMerge`/`vMerge` 续格不额外占列、不重复绘制。
 - **未来扩展（D16）**：精确非矩形几何与 `a:custGeom`、`rot`/`flip` 全支持、透明度/渐变精确渲染、线条虚线与箭头（需 Core 绘制指令扩展，属审批项）；`c:chart` 真实绘制、SmartArt/OLE/媒体、3D/阴影/发光、艺术字变形、竖排文本、备注页导出、动画/切换。详见 `PROGRESS.md`「未来扩展（PPTX）」P1–P11。
 - **降级/占位**：图表、SmartArt、OLE、媒体、阴影/发光/3D、渐变（首色标纯色）、非矩形预设几何（外接矩形）、竖排文本、`alphaModFix`。
 - **不做**：宏、ActiveX、动画/切换输出、外部数据连接。

@@ -677,6 +677,7 @@ internal static class VisualSamples
     {
         "P1" => BuildP1PptxSlide(),
         "P2" => BuildP2ThemedPptxSlide(),
+        "P3" => BuildP3TableAndGroupPptxSlide(),
         _ => throw new ArgumentOutOfRangeException(nameof(sampleId), sampleId, "未知 PPTX 样本编号。"),
     };
 
@@ -889,5 +890,98 @@ internal static class VisualSamples
             "Target=\"https://example.com\" TargetMode=\"External\"/>";
         return RawPptx.Build(shapes.ToString(), 720, 540,
             options: new RawPackageOptions(ThemeXml: theme, MasterXml: master, LayoutXml: layout, ExtraSlideRels: extraRels));
+    }
+
+    /// <summary>
+    /// P3：阶段 2.3a 表格与组合样本——p:grpSp 子坐标缩放（chExt → ext）、
+    /// a:tbl 表头底纹、九向边框、长文本自动增高行高与 gridSpan/hMerge 合并单元格。
+    /// </summary>
+    private static MemoryStream BuildP3TableAndGroupPptxSlide()
+    {
+        static string Emu(double pt) => ((long)Math.Round(pt * 12700)).ToString();
+        static string Xfrm(double x, double y, double w, double h)
+            => $"<a:xfrm><a:off x=\"{Emu(x)}\" y=\"{Emu(y)}\"/><a:ext cx=\"{Emu(w)}\" cy=\"{Emu(h)}\"/></a:xfrm>";
+        static string Solid(string hex) => $"<a:solidFill><a:srgbClr val=\"{hex}\"/></a:solidFill>";
+        static string Run(string text, string attrs = "", string children = "")
+            => $"<a:r><a:rPr{attrs}>{children}</a:rPr><a:t>{text}</a:t></a:r>";
+        static string Para(string runs, string algn = "")
+            => $"<a:p>{(algn.Length > 0 ? $"<a:pPr algn=\"{algn}\"/>" : "")}{runs}</a:p>";
+        static string Fonts() => "<a:latin typeface=\"Arial\"/><a:ea typeface=\"SimHei\"/>";
+        static string TextBox(int id, double x, double y, double w, double h, string paragraphs,
+            string insets = "lIns=\"0\" rIns=\"0\" tIns=\"0\" bIns=\"0\"")
+            => $"<p:sp><p:nvSpPr><p:cNvPr id=\"{id}\" name=\"Text{id}\"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>" +
+               $"<p:spPr>{Xfrm(x, y, w, h)}<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr>" +
+               $"<p:txBody><a:bodyPr {insets}/><a:lstStyle/>{paragraphs}</p:txBody></p:sp>";
+
+        var shapes = new StringBuilder();
+        shapes.Append(TextBox(2, 40, 24, 640, 44,
+            Para(Run("季度数据汇总 · P3", " sz=\"2600\" b=\"1\"", Solid("1F4E79") + Fonts()))));
+
+        // 组合形状：chExt=(320,26) → ext=(640,52)，子坐标与字号统一放大 2 倍
+        string child1 =
+            "<p:sp><p:nvSpPr><p:cNvPr id=\"4\" name=\"Group Bar\"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>" +
+            $"<p:spPr>{Xfrm(0, 0, 210, 22)}<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>{Solid("1F4E79")}</p:spPr>" +
+            "<p:txBody><a:bodyPr anchor=\"ctr\" lIns=\"91440\" rIns=\"91440\" tIns=\"0\" bIns=\"0\"/><a:lstStyle/>" +
+            Para(Run("分组对象：标签条 + 强调色块（子坐标放大 2 倍）", " sz=\"700\"", Solid("FFFFFF") + Fonts())) +
+            "</p:txBody></p:sp>";
+        string child2 =
+            "<p:sp><p:nvSpPr><p:cNvPr id=\"5\" name=\"Group Badge\"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>" +
+            $"<p:spPr>{Xfrm(215, 0, 105, 22)}<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>{Solid("C55A11")}</p:spPr>" +
+            "<p:txBody><a:bodyPr anchor=\"ctr\" lIns=\"0\" rIns=\"0\" tIns=\"0\" bIns=\"0\"/><a:lstStyle/>" +
+            Para(Run("Q3 / 2026", " sz=\"700\" b=\"1\"", Solid("FFFFFF") + Fonts()), "ctr") +
+            "</p:txBody></p:sp>";
+        shapes.Append("<p:grpSp><p:nvGrpSpPr><p:cNvPr id=\"3\" name=\"Header Group\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>" +
+                      "<p:grpSpPr><a:xfrm>" +
+                      $"<a:off x=\"{Emu(40)}\" y=\"{Emu(80)}\"/><a:ext cx=\"{Emu(640)}\" cy=\"{Emu(52)}\"/>" +
+                      $"<a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"{Emu(320)}\" cy=\"{Emu(26)}\"/>" +
+                      "</a:xfrm></p:grpSpPr>" + child1 + child2 + "</p:grpSp>");
+
+        string Cell(string text, string tcPr = "", string attrs = "", string algn = "", string sz = "1400", bool bold = false)
+            => $"<a:tc{attrs}>{tcPr}<a:txBody><a:bodyPr lIns=\"45720\" rIns=\"45720\" tIns=\"22860\" bIns=\"22860\"/><a:lstStyle/>" +
+               Para(Run(text, $" sz=\"{sz}\"{(bold ? " b=\"1\"" : "")}", Fonts()), algn) + "</a:txBody></a:tc>";
+
+        string cols = $"<a:gridCol w=\"{Emu(140)}\"/><a:gridCol w=\"{Emu(160)}\"/>" +
+                      $"<a:gridCol w=\"{Emu(140)}\"/><a:gridCol w=\"{Emu(200)}\"/>";
+        string HeaderCell(string text)
+            => $"<a:tc><a:tcPr>{Solid("1F4E79")}</a:tcPr><a:txBody>" +
+               "<a:bodyPr lIns=\"45720\" rIns=\"45720\" tIns=\"22860\" bIns=\"22860\"/><a:lstStyle/>" +
+               Para(Run(text, " sz=\"1400\" b=\"1\"", Solid("FFFFFF") + Fonts())) +
+               "</a:txBody></a:tc>";
+        string header = $"<a:tr h=\"{Emu(36)}\">" +
+                        HeaderCell("区域") + HeaderCell("产品线") + HeaderCell("营收（万元）") + HeaderCell("备注与说明") +
+                        "</a:tr>";
+        string r1 =
+            $"<a:tr h=\"{Emu(34)}\">" +
+            Cell("华东") + Cell("企业服务") + Cell("1,280", algn: "r") +
+            Cell("重点客户续约与新增并行，季度环比增长 18%，账期与回款保持稳定。", "", "", "", "1300") +
+            "</a:tr>";
+        string r2 =
+            $"<a:tr h=\"{Emu(34)}\">" +
+            Cell("华南") + Cell("云平台") + Cell("960", algn: "r") + Cell("标准合同，按季度结算。", "", "", "", "1300") +
+            "</a:tr>";
+        string r3 =
+            $"<a:tr h=\"{Emu(36)}\">" +
+            Cell("合计（跨区域汇总）", "<a:tcPr>" + Solid("E9EFF7") + "</a:tcPr>", " gridSpan=\"2\"", bold: true) +
+            "<a:tc hMerge=\"1\"/>" +
+            Cell("2,240", "<a:tcPr>" + Solid("E9EFF7") + "</a:tcPr>", algn: "r", bold: true) +
+            Cell("合并单元格示例", "<a:tcPr>" + Solid("E9EFF7") + "</a:tcPr>", sz: "1300") +
+            "</a:tr>";
+
+        shapes.Append("<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id=\"6\" name=\"Quarter Table\"/>" +
+                      "<p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>" +
+                      $"<p:xfrm><a:off x=\"{Emu(40)}\" y=\"{Emu(148)}\"/><a:ext cx=\"{Emu(640)}\" cy=\"{Emu(240)}\"/></p:xfrm>" +
+                      "<a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/table\">" +
+                      "<a:tbl><a:tblPr>" +
+                      $"<a:lnL w=\"{Emu(1)}\">{Solid("8EA9DB")}</a:lnL><a:lnR w=\"{Emu(1)}\">{Solid("8EA9DB")}</a:lnR>" +
+                      $"<a:lnT w=\"{Emu(1)}\">{Solid("8EA9DB")}</a:lnT><a:lnB w=\"{Emu(1)}\">{Solid("8EA9DB")}</a:lnB>" +
+                      "</a:tblPr>" +
+                      $"<a:tblGrid>{cols}</a:tblGrid>{header}{r1}{r2}{r3}</a:tbl>" +
+                      "</a:graphicData></a:graphic></p:graphicFrame>");
+
+        shapes.Append(TextBox(7, 40, 452, 640, 28,
+            Para(Run("P3 · 阶段 2.3a 表格（列宽 / 自动增高 / 合并单元格）与组合坐标变换", " sz=\"1200\"", Solid("595959") + Fonts()))));
+
+        string bg = $"<p:bg><p:bgPr>{Solid("FFFFFF")}</p:bgPr></p:bg>";
+        return RawPptx.Build(shapes.ToString(), 720, 540, backgroundXml: bg);
     }
 }

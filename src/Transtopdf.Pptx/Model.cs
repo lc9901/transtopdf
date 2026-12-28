@@ -78,6 +78,51 @@ internal sealed class PlaceholderNode : ShapeNode
     public required string Kind { get; init; }
 }
 
+/// <summary>组合形状（p:grpSp）：子形状坐标按 chOff/chExt 映射到外层 off/ext。</summary>
+internal sealed class GroupNode : ShapeNode
+{
+    public double ChildOffsetX { get; init; }
+    public double ChildOffsetY { get; init; }
+    public double ChildExtentWidth { get; init; }
+    public double ChildExtentHeight { get; init; }
+    public List<ShapeNode> Children { get; } = new();
+}
+
+/// <summary>表格（p:graphicFrame → a:tbl）：列宽、行高与单元格内容。</summary>
+internal sealed class TableNode : ShapeNode
+{
+    public List<TableColumn> Columns { get; } = new();
+    public List<TableRow> Rows { get; } = new();
+}
+
+internal sealed record TableColumn(double Width);
+
+internal sealed class TableRow
+{
+    public double Height { get; init; }
+    public List<TableCell> Cells { get; } = new();
+}
+
+internal sealed class TableCell
+{
+    public int ColumnSpan { get; init; } = 1;
+    public int RowSpan { get; init; } = 1;
+    public bool IsMergedContinuation { get; init; }
+    public FillModel Fill { get; init; } = FillModel.None;
+    public TableBorders Borders { get; init; } = TableBorders.Empty;
+    public double MarginLeft { get; init; }
+    public double MarginTop { get; init; }
+    public double MarginRight { get; init; }
+    public double MarginBottom { get; init; }
+    public TextAnchor Anchor { get; init; } = TextAnchor.Top;
+    public TextBodyModel? Text { get; init; }
+}
+
+internal sealed record TableBorders(LineModel? Left, LineModel? Right, LineModel? Top, LineModel? Bottom)
+{
+    public static TableBorders Empty { get; } = new(null, null, null, null);
+}
+
 internal abstract record FillModel
 {
     public static FillModel None { get; } = new NoneFill();

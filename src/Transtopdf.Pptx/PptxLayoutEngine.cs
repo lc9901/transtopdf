@@ -74,6 +74,12 @@ internal sealed class PptxLayoutEngine
             case PictureNode picture:
                 DrawPicture(commands, picture, pageHeight);
                 break;
+            case GroupNode group:
+                DrawGroup(commands, annotations, group, pageHeight);
+                break;
+            case TableNode table:
+                DrawTable(commands, annotations, table, pageHeight);
+                break;
         }
     }
 
@@ -143,6 +149,210 @@ internal sealed class PptxLayoutEngine
         double y1 = flipV ? y + height : y;
         double y2 = flipV ? y : y + height;
         commands.Add(new DrawLineCommand(x1, pageHeight - y1, x2, pageHeight - y2, line.Color, line.Width));
+    }
+
+    // ---------------- 组合与表格 ----------------
+
+    private void DrawGroup(List<DrawCommand> commands, List<PdfLinkAnnotation> annotations,
+        GroupNode group, double pageHeight)
+    {
+        WarnRotation(group.RotationDegrees);
+        double sx = group.ChildExtentWidth > 0.01 ? group.Width / group.ChildExtentWidth : 1;
+        double sy = group.ChildExtentHeight > 0.01 ? group.Height / group.ChildExtentHeight : 1;
+        double ox = group.X - group.ChildOffsetX * sx;
+        double oy = group.Y - group.ChildOffsetY * sy;
+        foreach (var child in group.Children)
+            DrawShape(commands, annotations, MapShape(child, sx, sy, ox, oy), pageHeight);
+    }
+
+    private static LineModel? ScaleLine(LineModel? line, double scale)
+        => line is null ? null : line with { Width = Math.Max(0.1, line.Width * scale) };
+
+    private static ShapeNode MapShape(ShapeNode s, double sx, double sy, double ox, double oy)
+    {
+        double scale = Math.Min(sx, sy);
+        double x = ox + s.X * sx;
+        double y = oy + s.Y * sy;
+        double w = s.Width * sx;
+        double h = s.Height * sy;
+        return s switch
+        {
+            AutoShapeNode a => new AutoShapeNode
+            {
+                Name = a.Name, X = x, Y = y, Width = w, Height = h,
+                RotationDegrees = a.RotationDegrees, FlipH = a.FlipH, FlipV = a.FlipV,
+                Hyperlink = a.Hyperlink,
+                Geometry = a.Geometry, PresetName = a.PresetName,
+                Fill = a.Fill, Line = ScaleLine(a.Line, scale),
+                Text = a.Text is null ? null : ScaleBody(a.Text, scale),
+            },
+            ConnectorNode c => new ConnectorNode
+            {
+                Name = c.Name, X = x, Y = y, Width = w, Height = h,
+                RotationDegrees = c.RotationDegrees, FlipH = c.FlipH, FlipV = c.FlipV,
+                Hyperlink = c.Hyperlink,
+                Line = ScaleLine(c.Line, scale)!,
+            },
+            PictureNode p => new PictureNode
+            {
+                Name = p.Name, X = x, Y = y, Width = w, Height = h,
+                RotationDegrees = p.RotationDegrees, FlipH = p.FlipH, FlipV = p.FlipV,
+                Hyperlink = p.Hyperlink,
+                Image = p.Image, Crop = p.Crop,
+            },
+            PlaceholderNode p => new PlaceholderNode
+            {
+                Name = p.Name, X = x, Y = y, Width = w, Height = h,
+                RotationDegrees = p.RotationDegrees, FlipH = p.FlipH, FlipV = p.FlipV,
+                Hyperlink = p.Hyperlink,
+                Kind = p.Kind,
+            },
+            GroupNode g => MapGroupChildren(g, sx, sy, ox, oy),
+            TableNode t => MapTable(t, sx, sy, ox, oy),
+            _ => s,
+        };
+    }
+
+    private static GroupNode MapGroupChildren(GroupNode g, double sx, double sy, double ox, double oy)
+    {
+        var mapped = new GroupNode
+        {
+            Name = g.Name,
+            X = 0, Y = 0, Width = 1, Height = 1,
+            ChildExtentWidth = 1, ChildExtentHeight = 1,
+            Hyperlink = g.Hyperlink,
+        };
+        foreach (var child in g.Children)
+            mapped.Children.Add(MapShape(child, sx, sy, ox, oy));
+        return mapped;
+    }
+
+    private static TableNode MapTable(TableNode t, double sx, double sy, double ox, double oy)
+    {
+        double scale = Math.Min(sx, sy);
+        var mapped = new TableNode
+        {
+            Name = t.Name,
+            X = ox + t.X * sx, Y = oy + t.Y * sy,
+            Width = t.Width * sx, Height = t.Height * sy,
+            RotationDegrees = t.RotationDegrees, FlipH = t.FlipH, FlipV = t.FlipV,
+            Hyperlink = t.Hyperlink,
+        };
+        foreach (var col in t.Columns) mapped.Columns.Add(new TableColumn(col.Width * sx));
+        foreach (var row in t.Rows)
+        {
+            var newRow = new TableRow { Height = row.Height * sy };
+            foreach (var cell in row.Cells)
+            {
+                newRow.Cells.Add(new TableCell
+                {
+                    ColumnSpan = cell.ColumnSpan,
+                    RowSpan = cell.RowSpan,
+                    IsMergedContinuation = cell.IsMergedContinuation,
+                    Fill = cell.Fill,
+                    Borders = new TableBorders(
+                        ScaleLine(cell.Borders.Left, scale),
+                        ScaleLine(cell.Borders.Right, scale),
+                        ScaleLine(cell.Borders.Top, scale),
+                        ScaleLine(cell.Borders.Bottom, scale)),
+                    MarginLeft = cell.MarginLeft * sx,
+                    MarginRight = cell.MarginRight * sx,
+                    MarginTop = cell.MarginTop * sy,
+                    MarginBottom = cell.MarginBottom * sy,
+                    Anchor = cell.Anchor,
+                    Text = cell.Text is null ? null : ScaleBody(cell.Text, scale),
+                });
+            }
+            mapped.Rows.Add(newRow);
+        }
+        return mapped;
+    }
+
+    private void DrawTable(List<DrawCommand> commands, List<PdfLinkAnnotation> annotations,
+        TableNode table, double pageHeight)
+    {
+        WarnRotation(table.RotationDegrees);
+        if (table.Rows.Count == 0 || table.Columns.Count == 0) return;
+        int n = table.Columns.Count;
+        double[] colX = new double[n + 1];
+        for (int c = 0; c < n; c++) colX[c + 1] = colX[c] + Math.Max(1, table.Columns[c].Width);
+        double[] rowY = new double[table.Rows.Count + 1];
+        for (int r = 0; r < table.Rows.Count; r++) rowY[r + 1] = rowY[r] + Math.Max(1, table.Rows[r].Height);
+
+        // 行高按单元格文本自然高度自动增高并下推后续行
+        for (int r = 0; r < table.Rows.Count; r++)
+        {
+            double required = 0;
+            int c = 0;
+            foreach (var cell in table.Rows[r].Cells)
+            {
+                if (c >= n) break;
+                if (cell.IsMergedContinuation) continue; // hMerge/vMerge 续格不额外占列
+                if (cell.Text is { } text)
+                {
+                    double w = colX[Math.Min(n, c + cell.ColumnSpan)] - colX[c] - cell.MarginLeft - cell.MarginRight;
+                    required = Math.Max(required, MeasureTextHeight(text, Math.Max(1, w)) + cell.MarginTop + cell.MarginBottom);
+                }
+                c += cell.ColumnSpan;
+            }
+            double delta = Math.Max(0, required - (rowY[r + 1] - rowY[r]));
+            if (delta > 0)
+                for (int k = r + 1; k <= table.Rows.Count; k++) rowY[k] += delta;
+        }
+
+        for (int r = 0; r < table.Rows.Count; r++)
+        {
+            int c = 0;
+            foreach (var cell in table.Rows[r].Cells)
+            {
+                if (c >= n) break;
+                if (cell.IsMergedContinuation) continue; // 合并续格不重复绘制、不额外占列
+                int spanC = Math.Min(cell.ColumnSpan, n - c);
+                int spanR = Math.Min(cell.RowSpan, table.Rows.Count - r);
+                double left = table.X + colX[c];
+                double top = table.Y + rowY[r];
+                double width = colX[c + spanC] - colX[c];
+                double height = rowY[r + spanR] - rowY[r];
+                double bottom = pageHeight - (top + height);
+                if (cell.Fill is FillModel.SolidFill solid)
+                    commands.Add(new DrawRectangleCommand(left, bottom, width, height, solid.Color, null, 0));
+                DrawTableBorders(commands, cell.Borders, left, top, width, height,
+                    r + spanR == table.Rows.Count, c + spanC == n, pageHeight);
+                if (cell.Text is { } text)
+                    DrawTextBody(commands, annotations, text,
+                        left + cell.MarginLeft, top + cell.MarginTop,
+                        Math.Max(1, width - cell.MarginLeft - cell.MarginRight),
+                        Math.Max(0, height - cell.MarginTop - cell.MarginBottom), pageHeight);
+                c += spanC;
+            }
+        }
+    }
+
+    private static void DrawTableBorders(List<DrawCommand> commands, TableBorders borders,
+        double left, double top, double width, double height,
+        bool lastRow, bool lastColumn, double pageHeight)
+    {
+        void Edge(LineModel? line, double x1, double y1, double x2, double y2)
+        {
+            if (line is not null)
+                commands.Add(new DrawLineCommand(x1, pageHeight - y1, x2, pageHeight - y2, line.Color, line.Width));
+        }
+        Edge(borders.Top, left, top, left + width, top);
+        Edge(borders.Left, left, top, left, top + height);
+        if (lastRow) Edge(borders.Bottom, left, top + height, left + width, top + height);
+        if (lastColumn) Edge(borders.Right, left + width, top, left + width, top + height);
+    }
+
+    private double MeasureTextHeight(TextBodyModel body, double boxWidth)
+    {
+        double total = 0;
+        foreach (var paragraph in body.Paragraphs)
+        {
+            var lines = BreakParagraph(paragraph, boxWidth, body.Wrap);
+            total += paragraph.SpaceBefore + paragraph.SpaceAfter;
+            foreach (var line in lines) total += line.Height;
+        }
+        return total;
     }
 
     // ---------------- 文本排版 ----------------

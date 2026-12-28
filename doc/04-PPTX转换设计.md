@@ -2,7 +2,7 @@
 
 本文档定义 PPTX → PDF 的分层、数据模型、布局规则边界、对象范围与公开 API 契约。OOXML 元素映射与硬事实见 `.ai/modules/pptx.md`，PDF 输出与字体裁剪细节见 `.ai/modules/pdf-backend.md`。
 
-状态：2026-12-28 起草（D15 启动阶段 2）；**2.1、2.2 已实现并验证**（见 §6.1/§6.2）；按 D16「最常见 PPTX 内容满足要求」标准，接下来只做 2.3a（表格与组合），随后转入 XLSX，§5 的 Core 绘制指令扩展不再排期（低频项见 `PROGRESS.md`「未来扩展（PPTX）」）。
+状态：2026-12-28 起草（D15 启动阶段 2）；**常见内容 2.1、2.2、2.3a 均已实现并验证**（P1–P3 基线，146/146 通过）；按 D16「最常见 PPTX 内容满足要求」标准，PPTX 阶段完成并转入 XLSX，§5 的 Core 绘制指令扩展不再排期（低频项见 `PROGRESS.md`「未来扩展（PPTX）」）。
 
 ---
 
@@ -98,7 +98,7 @@ pptx (ZIP/OOXML)
 
 **2.2（主题与继承，已实现 2026-12-28）**：新增 `SlideStyleResolver` 解析 `theme1.xml`（`clrScheme`/`fontScheme`/`fmtScheme`）、`p:clrMap`/`p:clrMapOvr`、颜色变换与主题字体；`slide`→`layout`→`master` 背景/`bgRef`、占位符几何/`bodyPr`/`lstStyle`/`p:style` 与 `p:txStyles` 继承；项目符号与自动编号、多级缩进、百分比段距、`normAutofit` 字号缩放、`a:hlinkClick` 链接注释；P2 视觉样本与 `PptxStyleTests` 13 项。实测：1 页 / PDF 53,789 B / 字体流压缩 46,947 B、解压 511,056 B；全量 140/140 通过。
 
-**2.3a（表格与组合，D16 范围内待做）**：`a:tbl` 单元格排版（列宽、行高自动增高、边框底纹、`gridSpan`/`rowSpan`）、`p:grpSp` 子坐标变换（`chOff`/`chExt`），新增 P3 视觉样本；不扩展 Core IR。
+**2.3a（表格与组合，已实现 2026-12-28）**：`Model` 增 `GroupNode`/`TableNode`/`TableCell`/`TableBorders`；`PptxParser` 递归解析 `p:grpSp` 与 `a:tbl`（`tblGrid`、`tr`、`tc`、`gridSpan`/`rowSpan`/`hMerge`/`vMerge`、单元格 `tcPr` 填充与四边边框回落表级 `tblPr`、内边距与垂直锚点）；`PptxLayoutEngine` 按 `chOff`/`chExt` → `off`/`ext` 线性映射子坐标并等比缩放线宽/字号，表格按文本自然高度自动增高行高并下推后续行、合并续格不重复占列、边框去重绘制；新增 `PptxTableAndGroupTests` 5 项与 P3 视觉样本。实测：1 页 / PDF 50,549 B / 字体流压缩 43,583 B、解压 498,768 B；全量 146/146 通过。
 
 **D16 未来扩展（原 2.3/2.4 低频项）**：精确非矩形几何与 `a:custGeom`、`rot`/`flip` 全支持、透明度与渐变精确渲染、线条虚线与箭头（需 §5 的 Core 扩展）；`c:chart` 真实绘制、SmartArt/OLE/媒体、3D/阴影/发光、艺术字变形、竖排文本、备注页导出、动画/切换。详见 `PROGRESS.md`「未来扩展（PPTX）」P1–P11。
 

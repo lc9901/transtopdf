@@ -219,12 +219,13 @@ internal static class PptxParser
             }
             else if (child.Name == P + "grpSp")
             {
-                warnings.Add("组合形状（p:grpSp）暂不支持坐标变换，已跳过。");
+                var group = ParseGroup(child, style, ResolveImage, ResolveHyperlink, options, warnings);
+                if (group is not null) slide.Shapes.Add(group);
             }
             else if (child.Name == P + "graphicFrame")
             {
-                var placeholder = ParseGraphicFramePlaceholder(child, style, ResolveHyperlink, options, warnings);
-                if (placeholder is not null) slide.Shapes.Add(placeholder);
+                var frame = ParseGraphicFrame(child, style, ResolveHyperlink, options, warnings);
+                if (frame is not null) slide.Shapes.Add(frame);
             }
             // nvGrpSpPr / grpSpPr / extLst 等非图形节点忽略
         }
@@ -452,23 +453,65 @@ internal static class PptxParser
         };
     }
 
-    private static ShapeNode? ParseGraphicFramePlaceholder(XElement frame, StyleContext style,
+    private static ShapeNode? ParseGroup(XElement grpSp, StyleContext style,
+        Func<string?, PdfImageSource?> resolveImage, Func<string?, string?> resolveHyperlink,
+        ConversionOptions options, WarningSink warnings)
+    {
+        string name = Attr(grpSp.Element(P + "nvGrpSpPr")?.Element(P + "cNvPr"), "name") ?? "Group";
+        string? hyperlink = ResolveCnVHyperlink(grpSp.Element(P + "nvGrpSpPr")?.Element(P + "cNvPr"), resolveHyperlink);
+        var xfrm = grpSp.Element(P + "grpSpPr")?.Element(A + "xfrm");
+        if (xfrm is null || !TryReadTransform(xfrm, out double x, out double y, out double w, out double h,
+                out double rot, out bool flipH, out bool flipV))
+        {
+            warnings.Add("组合形状缺少有效的 a:xfrm，已跳过。");
+            return null;
+        }
+        var chOff = xfrm.Element(A + "chOff");
+        var chExt = xfrm.Element(A + "chExt");
+        double chX = EmuToPt(AttrDouble(chOff, "x"));
+        double chY = EmuToPt(AttrDouble(chOff, "y"));
+        double chW = EmuToPt(AttrDouble(chExt, "cx"));
+        double chH = EmuToPt(AttrDouble(chExt, "cy"));
+        var group = new GroupNode
+        {
+            Name = name,
+            X = x, Y = y, Width = w, Height = h,
+            RotationDegrees = rot, FlipH = flipH, FlipV = flipV,
+            Hyperlink = hyperlink,
+            ChildOffsetX = chX, ChildOffsetY = chY,
+            ChildExtentWidth = chW, ChildExtentHeight = chH,
+        };
+
+        foreach (var child in grpSp.Elements())
+        {
+            ShapeNode? parsed = child.Name switch
+            {
+                _ when child.Name == P + "sp" => ParseShape(child, style, resolveHyperlink, warnings),
+                _ when child.Name == P + "pic" => ParsePicture(child, style, resolveImage, resolveHyperlink, options, warnings),
+                _ when child.Name == P + "cxnSp" => ParseConnector(child, style, resolveHyperlink, warnings),
+                _ when child.Name == P + "grpSp" => ParseGroup(child, style, resolveImage, resolveHyperlink, options, warnings),
+                _ when child.Name == P + "graphicFrame" => ParseGraphicFrame(child, style, resolveHyperlink, options, warnings),
+                _ => null,
+            };
+            if (parsed is not null) group.Children.Add(parsed);
+        }
+        return group;
+    }
+
+    private static ShapeNode? ParseGraphicFrame(XElement frame, StyleContext style,
         Func<string?, string?> resolveHyperlink, ConversionOptions options, WarningSink warnings)
     {
         string name = Attr(frame.Element(P + "nvGraphicFramePr")?.Element(P + "cNvPr"), "name") ?? "GraphicFrame";
         string? hyperlink = ResolveCnVHyperlink(frame.Element(P + "nvGraphicFramePr")?.Element(P + "cNvPr"), resolveHyperlink);
+        var tbl = frame.Descendants(A + "tbl").FirstOrDefault();
+        if (tbl is not null)
+            return ParseTable(frame, tbl, style, hyperlink, warnings);
+
         string kind;
-        if (frame.Descendants(A + "tbl").Any()) kind = "table";
-        else if (frame.Descendants(C + "chart").Any()) kind = "chart";
+        if (frame.Descendants(C + "chart").Any()) kind = "chart";
         else if (frame.Descendants(DGM + "relIds").Any() || frame.Descendants().Any(e => e.Name.Namespace == DGM)) kind = "smartArt";
         else if (frame.Descendants(P + "oleObj").Any()) kind = "ole";
         else kind = "graphicFrame";
-
-        if (kind == "table")
-        {
-            warnings.Add("表格（a:tbl）暂不支持，已跳过。");
-            return null;
-        }
 
         var xfrm = frame.Element(P + "xfrm");
         if (xfrm is null || !TryReadTransform(xfrm, out double x, out double y, out double w, out double h,
@@ -477,6 +520,103 @@ internal static class PptxParser
             return HandleUnsupported(kind, name, 0, 0, 0, 0, 0, false, false, hyperlink, options, warnings);
         }
         return HandleUnsupported(kind, name, x, y, w, h, rot, flipH, flipV, hyperlink, options, warnings);
+    }
+
+    private static TableNode? ParseTable(XElement frame, XElement tbl, StyleContext style,
+        string? hyperlink, WarningSink warnings)
+    {
+        string name = Attr(frame.Element(P + "nvGraphicFramePr")?.Element(P + "cNvPr"), "name") ?? "Table";
+        var xfrm = frame.Element(P + "xfrm");
+        if (xfrm is null || !TryReadTransform(xfrm, out double x, out double y, out double w, out double h,
+                out double rot, out bool flipH, out bool flipV) || w <= 0 || h <= 0)
+        {
+            warnings.Add("表格缺少有效的 a:xfrm，已跳过。");
+            return null;
+        }
+        if (tbl.Descendants(A + "tableStyleId").Any())
+            warnings.Add("表格样式引用（a:tableStyleId）暂未读取，按单元格直接格式绘制。");
+
+        var table = new TableNode
+        {
+            Name = name,
+            X = x, Y = y, Width = w, Height = h,
+            RotationDegrees = rot, FlipH = flipH, FlipV = flipV,
+            Hyperlink = hyperlink,
+        };
+        var tblPr = tbl.Element(A + "tblPr");
+        var tableBorders = ParseTableBorders(tblPr, style, warnings);
+        foreach (var col in tbl.Element(A + "tblGrid")?.Elements(A + "gridCol") ?? Enumerable.Empty<XElement>())
+            table.Columns.Add(new TableColumn(Math.Max(0, EmuToPt(AttrDouble(col, "w")))));
+        if (table.Columns.Count == 0)
+        {
+            warnings.Add("表格缺少列定义（a:tblGrid），已跳过。");
+            return null;
+        }
+
+        var trElements = tbl.Elements(A + "tr").ToList();
+        for (int ri = 0; ri < trElements.Count; ri++)
+        {
+            var tr = trElements[ri];
+            var row = new TableRow { Height = Math.Max(0, EmuToPt(AttrDouble(tr, "h"))) };
+            foreach (var tc in tr.Elements(A + "tc"))
+            {
+                row.Cells.Add(ParseTableCell(tc, table.Columns.Count, trElements.Count, tableBorders,
+                    style, hyperlink, warnings));
+            }
+            table.Rows.Add(row);
+        }
+        return table;
+    }
+
+    private static TableBorders ParseTableBorders(XElement? pr, StyleContext style, WarningSink warnings)
+        => new(
+            ParseLine(pr?.Element(A + "lnL"), null, null, style, warnings),
+            ParseLine(pr?.Element(A + "lnR"), null, null, style, warnings),
+            ParseLine(pr?.Element(A + "lnT"), null, null, style, warnings),
+            ParseLine(pr?.Element(A + "lnB"), null, null, style, warnings));
+
+    private static TableCell ParseTableCell(XElement tc, int columnCount, int rowCount, TableBorders tableBorders,
+        StyleContext style, string? hyperlink, WarningSink warnings)
+    {
+        var tcPr = tc.Element(A + "tcPr");
+        int gridSpan = (int)Math.Clamp(AttrDouble(tc, "gridSpan", 1), 1, columnCount);
+        int rowSpan = (int)Math.Clamp(AttrDouble(tc, "rowSpan", 1), 1, rowCount);
+        bool hMerge = Attr(tc, "hMerge") is "1" or "true";
+        bool vMerge = Attr(tc, "vMerge") is "1" or "true";
+        var cellBorders = new TableBorders(
+            ParseLine(tcPr?.Element(A + "lnL"), null, null, style, warnings) ?? tableBorders.Left,
+            ParseLine(tcPr?.Element(A + "lnR"), null, null, style, warnings) ?? tableBorders.Right,
+            ParseLine(tcPr?.Element(A + "lnT"), null, null, style, warnings) ?? tableBorders.Top,
+            ParseLine(tcPr?.Element(A + "lnB"), null, null, style, warnings) ?? tableBorders.Bottom);
+
+        TextBodyModel? text = null;
+        var txBody = tc.Element(A + "txBody");
+        if (txBody is not null)
+        {
+            var styleLists = new List<XElement?> { txBody.Element(A + "lstStyle"), style.GetTextStyle("other") };
+            text = ParseTextBody(txBody, txBody.Element(A + "bodyPr"), styleLists, "other", null,
+                style, _ => hyperlink, warnings);
+        }
+        var anchor = Attr(tcPr, "anchor") switch
+        {
+            "ctr" => TextAnchor.Middle,
+            "b" => TextAnchor.Bottom,
+            _ => TextAnchor.Top,
+        };
+        return new TableCell
+        {
+            ColumnSpan = gridSpan,
+            RowSpan = rowSpan,
+            IsMergedContinuation = hMerge || vMerge,
+            Fill = ParseFill(tcPr, null, null, style, warnings),
+            Borders = cellBorders,
+            MarginLeft = EmuToPt(AttrDouble(tcPr, "marL", DefaultInsetLrEmu)),
+            MarginRight = EmuToPt(AttrDouble(tcPr, "marR", DefaultInsetLrEmu)),
+            MarginTop = EmuToPt(AttrDouble(tcPr, "marT", DefaultInsetTbEmu)),
+            MarginBottom = EmuToPt(AttrDouble(tcPr, "marB", DefaultInsetTbEmu)),
+            Anchor = anchor,
+            Text = text,
+        };
     }
 
     private static string? ResolveCnVHyperlink(XElement? cNvPr, Func<string?, string?> resolveHyperlink)
