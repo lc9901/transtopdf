@@ -721,6 +721,7 @@ internal sealed class PptxLayoutEngine
             bool compatible = runX.HasValue
                 && runFont!.Key == piece.Font.Key
                 && runStyle!.FontSize == piece.Style.FontSize
+                && runStyle.Italic == piece.Style.Italic
                 && runStyle.Color == piece.Style.Color
                 && runStyle.Underline == piece.Style.Underline
                 && runStyle.Strike == piece.Style.Strike

@@ -28,6 +28,7 @@
 - TTC 先按 face index 抽取单 face 再子集化；face 由 `FontResolver.SelectFace` 按 PostScript 名精确匹配（`NSimSun` 不会错配到 `SimSun`）；`/BaseFont` 加 6 字母子集标签（如 `ABCDEF+SimSun`）；每个字体维护 `/ToUnicode` CMap 保证文本可检索、可抽取。
 - 子集字体解析用 `TrueTypeFont.Parse(subset, 0, requireCmap: false)`：仅校验 `NumGlyphs > maxUsedGid`（RETAIN_GIDS 生效），不强制子集 cmap 可解析——仅含 `.notdef` 的字体组（整组 GID 0）子集 cmap 可能为空，不得据此抛错；若 cmap 存在仍校验 `UnicodeToGlyph[unicode] == gid` 防止重编号。
 - 字体回退统一走 `FontResolver.ResolveForScript(family, bold, italic, eastAsian)`：目标字体缺中文字形（如 Arial 配中文）时按 `DefaultFontFamily` → `FontFallbacks` → `SimHei`/`Microsoft YaHei`/`SimSun` 回退；已知字体表含常规/粗体/斜体/粗斜体四变体，`Normalize` 后键去空格（`Times New Roman`→`timesnewroman`）。
+- 合成斜体：`FontSource.SyntheticItalic` 由 `FontResolver` 在「请求斜体但选中文件不带斜体字形」时置位（判定 `TrueTypeFont.IsItalic`：`head.macStyle` bit1 / `OS/2.fsSelection` bit0，或 PostScript 名含 `Italic`/`Oblique`）；`PdfWriter.AppendText` 对该字体写文本矩阵 `1 0 0.213 1 x y Tm`（tan 12°），基线位置与 TJ 字距不变，不影响 `/ToUnicode` 抽取。自带斜体字形的字体（`ariali.ttf` 等）不得再叠加斜切。字体无粗体变体时当前不做合成粗体。
 - 子集失败时**不得静默回退整份嵌入**，必须报错或按 `ConversionOptions` 明确策略处理。
 - 验收：中文样本（300–500 个不同汉字）嵌入字体流总量在几十~两百 KB 量级；PDFiumCore 抽取文本与源文档一致。
 

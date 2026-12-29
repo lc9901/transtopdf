@@ -46,7 +46,7 @@ await PptxConverter.ConvertAsync(input, output, options);
 - 阶段 5（图片 JPEG/PNG → PDF）：**已完成**（D19）：`Transtopdf.Image` + `ImageConverter` 覆盖一张图一页（按图片方向取 A4 横向/纵向、等比缩放居中、无页边距）、多张图片按顺序合并为一本 PDF、JPEG `/DCTDecode` 与 PNG FlateDecode 透传、非 JPEG/PNG 按 `ImageFallbackPolicy` 回退、500 页 / 100 MB 上限；I1 两页视觉基线，216/216 测试通过。
 - 阶段 6（Markdown → PDF）：**已完成**（D20）：`Transtopdf.Markdown` + `MarkdownConverter` 覆盖 GFM 常见子集（ATX/Setext 标题、段落、粗体/斜体/删除线/行内代码/链接与协议白名单、围栏代码块、有序/无序/嵌套/任务列表、引用、GFM 管道表格跨页重复表头、分隔线、独占段落本地图片）、A4 纵向版式与中英字体分段折行、编码探测复用纯文本模块；M1 两页视觉基线，216/216 测试通过。
 - 分发（D21，2026-12-29）：8 个运行时项目合并为单项目 `src/Transtopdf` / 单程序集 `Transtopdf.dll` / 单 NuGet 包 `Transtopdf`；`0.1.0-preview.1` 打包与本地源第三方安装验证通过（产出 215 KB nupkg，依赖仅 OpenXml/HarfBuzzSharp/CodePages），尚未发布到 nuget.org。
-- 字体修复（D22，2026-12-29）：`FontResolver` 支持多词家族名（`Microsoft YaHei`/`Times New Roman`/`Courier New` 等）、粗/斜体/粗斜体变体、TTC 按 PostScript 名精确选 face；DOCX 分离 `ascii`/`eastAsia` 字体槽并解析 `theme1.xml` 主题字体；DOCX/PPTX/XLSX/TXT/Markdown 统一按字符脚本回退 CJK 字体；`PdfWriter` 容忍仅含 `.notdef` 的字体子集（不再因 TTC/空 cmap 转换失败）；全量 229/229 测试通过（新增 `FontResolutionTests` 13 项），20 个 DOCX + 8 个 PPTX 字体变体探针全部成功；M1/P1/X1 基线重生成并人工核对。
+- 字体修复（D22，2026-12-29）：`FontResolver` 支持多词家族名（`Microsoft YaHei`/`Times New Roman`/`Courier New` 等）、粗/斜体/粗斜体变体、TTC 按 PostScript 名精确选 face；DOCX 分离 `ascii`/`eastAsia` 字体槽并解析 `theme1.xml` 主题字体；DOCX/PPTX/XLSX/TXT/Markdown 统一按字符脚本回退 CJK 字体；`PdfWriter` 容忍仅含 `.notdef` 的字体子集（不再因 TTC/空 cmap 转换失败）；补充**合成斜体**：`SimHei`/`宋体` 等无斜体变体的字体被请求斜体时按 PDF 文本矩阵斜切（tan 12°）绘制，自带斜体变体的字体（`Arial` 等）仍用真斜体，直体与斜体不再被合并为同一绘制指令（DOCX/PPTX/XLSX/Markdown 全部格式生效）；全量 232/232 测试通过（`FontResolutionTests` 16 项），20 个 DOCX + 8 个 PPTX 字体变体探针全部成功；S1/M1/P1/X1 基线重生成并人工核对。注：粗体仍只用字体自带粗体变体文件，`SimHei`/`宋体` 暂无合成粗体。
 
 ## 技术路线
 

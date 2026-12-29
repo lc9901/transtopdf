@@ -1062,6 +1062,7 @@ internal sealed partial class LayoutEngine
             double pieceBaselineY = baselinePdfY + SuperscriptRaise(piece.Run);
             bool compatible = runX.HasValue && runFont!.Key == font.Key
                 && runStyle!.FontSize == piece.Run.FontSize
+                && runStyle.Italic == piece.Run.Italic
                 && runStyle.Superscript == piece.Run.Superscript
                 && runStyle.Color == piece.Run.Color
                 && runStyle.Underline == piece.Run.Underline

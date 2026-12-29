@@ -36,13 +36,20 @@ public sealed class FontSource
     public bool Bold { get; }
     public bool Italic { get; }
 
+    /// <summary>
+    /// 调用方请求斜体、但选中的字体文件本身不含斜体字形（如 SimHei / SimSun / 微软雅黑）时为 true。
+    /// 写入器据此做合成斜体（文本矩阵斜切）；若字体自带斜体字形则为 false，避免二次倾斜。
+    /// </summary>
+    public bool SyntheticItalic { get; }
+
     /// <summary>基于字体字节的稳定标识，用于按字体分组与生成子集标签。</summary>
     public string Key => _key;
 
     /// <summary>6 字母 PDF 子集标签前缀（如 ABCDEF+）。</summary>
     public string SubsetTag => _subsetTag;
 
-    public FontSource(string familyName, byte[] data, int faceIndex = 0, bool bold = false, bool italic = false)
+    public FontSource(string familyName, byte[] data, int faceIndex = 0, bool bold = false, bool italic = false,
+        bool syntheticItalic = false)
     {
         if (string.IsNullOrWhiteSpace(familyName))
             throw new ArgumentException("字体名称不能为空。", nameof(familyName));
@@ -56,6 +63,7 @@ public sealed class FontSource
         FaceIndex = faceIndex;
         Bold = bold;
         Italic = italic;
+        SyntheticItalic = syntheticItalic;
 
         byte[] hash = SHA256.HashData(data);
         _key = Convert.ToHexString(hash.AsSpan(0, 8)) + ":" + faceIndex.ToString(System.Globalization.CultureInfo.InvariantCulture);

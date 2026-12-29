@@ -98,7 +98,7 @@ Markdown 流式转换可传 `imageBaseDirectory` 指定相对图片的基准目�
 
 - 图片仅支持 JPEG 与 PNG（PNG 限 8-bit 非隔行）；文档类输入中其他位图格式按 `ImageFallback` 处理。
 - 部分低频元素按占位/近似输出（如 PPTX 图表/SmartArt/OLE、XLSX 真实图表、DOCX OMML 公式与批注）；版式与覆盖边界详见仓库 `doc/` 目录。
-- 支持 TTC 字体集合与多词家族名、粗/斜体变体（`Microsoft YaHei`、`Times New Roman`、`Courier New` 等自动匹配），中文字符落到不含 CJK 字形字体时按 `DefaultFontFamily` → `FontFallbacks` → 系统 CJK 字体回退。
+- 支持 TTC 字体集合与多词家族名、粗/斜体变体（`Microsoft YaHei`、`Times New Roman`、`Courier New` 等自动匹配），中文字符落到不含 CJK 字形字体时按 `DefaultFontFamily` → `FontFallbacks` → 系统 CJK 字体回退；`SimHei`/`宋体` 等无斜体变体的字体自动按合成斜体（文本矩阵斜切）绘制。
 - 各模块有输入体积与页数保护上限（如 500 页、TXT 50 MB / 20 万行、Markdown 50 MB，图片单张 100 MB）：超限时抛 `ConversionException` 或按上限截断；不建议用于超大文档。
 - 暂不提供告警回调（内部按消息去重记录）；不支持的元素按 `ImageFallback` 策略降级。
 

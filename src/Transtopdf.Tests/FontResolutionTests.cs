@@ -2,6 +2,8 @@ using Transtopdf.Core;
 using Transtopdf.Docx;
 using Transtopdf.Pdf;
 using Transtopdf.Pptx;
+using System.IO.Compression;
+using System.Text;
 using Xunit;
 
 namespace Transtopdf.Tests;
@@ -11,6 +13,7 @@ namespace Transtopdf.Tests;
 /// CJK 回退、DOCX 中西文字体分离与主题字体、空字形组子集化。
 /// 依赖本机 Windows 字体（simhei.ttf / simsun.ttc / arial.ttf / times.ttf / msyh.ttc）。
 /// </summary>
+[Collection("Pdfium")]
 public sealed class FontResolutionTests
 {
     private static string PsName(FontSource font)
@@ -249,5 +252,106 @@ public sealed class FontResolutionTests
         });
         byte[] pdf = PdfWriter.Write(new[] { page }, new PdfWriterOptions());
         Assert.True(pdf.Length > 500, "仅含 .notdef 的字体组也应输出可解析的 PDF。");
+    }
+
+    /// <summary>取出 PDF 中 FlateDecode 内容流明文（以 BT 开头的文本绘制流），用于断言文本矩阵等指令。</summary>
+    private static string ExtractContentStreams(byte[] pdf)
+    {
+        var sb = new StringBuilder();
+        byte[] start = Encoding.ASCII.GetBytes("\nstream\n");
+        byte[] end = Encoding.ASCII.GetBytes("\nendstream");
+        int pos = 0;
+        while ((pos = Find(pdf, start, pos)) >= 0)
+        {
+            int from = pos + start.Length;
+            int to = Find(pdf, end, from);
+            if (to < 0) break;
+            try
+            {
+                using var input = new MemoryStream(pdf, from, to - from);
+                using var zlib = new ZLibStream(input, CompressionMode.Decompress);
+                using var output = new MemoryStream();
+                zlib.CopyTo(output);
+                string text = Encoding.Latin1.GetString(output.ToArray());
+                if (text.Contains("BT\n", StringComparison.Ordinal)) sb.Append(text);
+            }
+            catch (InvalidDataException)
+            {
+                // 非 Flate 流（如未压缩对象或图像字节）跳过
+            }
+            pos = to + 1;
+        }
+        return sb.ToString();
+
+        static int Find(byte[] haystack, byte[] needle, int startIndex)
+        {
+            int limit = haystack.Length - needle.Length;
+            for (int i = startIndex; i <= limit; i++)
+            {
+                int j = 0;
+                while (j < needle.Length && haystack[i + j] == needle[j]) j++;
+                if (j == needle.Length) return i;
+            }
+            return -1;
+        }
+    }
+
+    [Fact]
+    public void ResolveItalic_SyntheticFlagOnlyWhenFontLacksItalicGlyphs()
+    {
+        using var resolver = new FontResolver(new ConversionOptions());
+
+        // 字体自带斜体字形（ariali.ttf）：直接倾斜字形，不再合成
+        FontSource arialItalic = resolver.Resolve("Arial", italic: true);
+        Assert.Equal("Arial-ItalicMT", PsName(arialItalic));
+        Assert.True(arialItalic.Italic);
+        Assert.False(arialItalic.SyntheticItalic);
+
+        // SimHei / 宋体没有斜体变体：请求斜体回落到常规文件，需合成斜体
+        FontSource simHeiItalic = resolver.Resolve("SimHei", italic: true);
+        Assert.Equal("SimHei", PsName(simHeiItalic));
+        Assert.True(simHeiItalic.Italic);
+        Assert.True(simHeiItalic.SyntheticItalic);
+
+        Assert.False(resolver.Resolve("SimHei").SyntheticItalic);
+        Assert.True(resolver.Resolve("宋体", italic: true).SyntheticItalic);
+    }
+
+    [Fact]
+    public void Docx_ItalicWithSyntheticFont_SkewsTextMatrixAndKeepsRunsSeparate()
+    {
+        using var docx = RawDocx.Build(
+            "<w:p><w:r><w:t>正体</w:t></w:r><w:r><w:rPr><w:i/></w:rPr><w:t>斜体</w:t></w:r></w:p>");
+        var texts = LayoutDocx(docx);
+        DrawTextCommand plain = Assert.Single(texts, t => t.Text == "正体");
+        DrawTextCommand italic = Assert.Single(texts, t => t.Text == "斜体");
+        Assert.False(plain.Font.SyntheticItalic);
+        Assert.True(italic.Font.SyntheticItalic);
+
+        docx.Position = 0;
+        using var pdf = new MemoryStream();
+        DocxConverter.Convert(docx, pdf);
+        string content = ExtractContentStreams(pdf.ToArray());
+        Assert.Contains("1 0 0.213 1", content); // 合成斜体：文本矩阵斜切 tan(12°)
+        Assert.Contains("1 0 0 1", content);     // 相邻正体不斜切
+        string extracted = PdfiumHelper.ExtractTextWithPdfium(pdf.ToArray(), out _);
+        Assert.Contains("斜体", extracted);
+    }
+
+    [Fact]
+    public void Docx_ItalicWithRealItalicFont_DoesNotSynthesizeSkew()
+    {
+        using var docx = RawDocx.Build(
+            "<w:p><w:r><w:rPr><w:rFonts w:ascii=\"Arial\" w:hAnsi=\"Arial\"/><w:i/></w:rPr>" +
+            "<w:t>Italic</w:t></w:r></w:p>");
+        var texts = LayoutDocx(docx);
+        DrawTextCommand italic = Assert.Single(texts);
+        Assert.Equal("Arial-ItalicMT", PsName(italic.Font));
+        Assert.False(italic.Font.SyntheticItalic);
+
+        docx.Position = 0;
+        using var pdf = new MemoryStream();
+        DocxConverter.Convert(docx, pdf);
+        Assert.DoesNotContain("1 0 0.213 1", ExtractContentStreams(pdf.ToArray()));
     }
 }

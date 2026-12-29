@@ -55,7 +55,7 @@ pptx (ZIP/OOXML)
 - 坐标：幻灯片左上角为原点；布局层输出 `DrawCommand` 时转换为 PDF 坐标系（原点左下、Y 向上）。
 - 继承顺序：`slide` 直接属性 → `slideLayout` → `slideMaster` → `theme`；占位符按 `type` + `idx` 在 layout 中查找（`title`/`body`/`ctrTitle`/`subTitle`/`dt`/`ftr`/`sldNum` 等），未找到回落 `idx` 匹配；文本默认样式按 `p:txStyles`（`titleStyle` / `bodyStyle` / `otherStyle`）逐级解析 `lvl1pPr`…`lvl9pPr`。
 - 颜色：`srgbClr` 直接取值；`schemeClr` 按 theme `clrScheme` 取 `dk1/lt1/dk2/lt2/accent1..6/hlink/folHlink` 再应用变换（`alpha` 换算为透明度，`tint`/`shade`/`lumMod`/`lumOff`/`satMod` 按 HSL 近似计算）；`prstClr` 支持常用预设名（black/white/red/…）。
-- 主题字体：`+mj-lt`/`+mj-ea`/`+mn-lt`/`+mn-ea` 等引用 `fontScheme`；实际字体获取走 `FontResolver.ResolveForScript`（`ConversionOptions.FontDirectories`/`FontFallbacks`/`DefaultFontFamily`）：中文字符若请求字体不含 CJK 字形（如 Arial/Calibri）按 `DefaultFontFamily` → `FontFallbacks` → SimHei/微软雅黑/宋体回退，拉丁字符仍用请求字体（2026-12-29 修复）。
+- 主题字体：`+mj-lt`/`+mj-ea`/`+mn-lt`/`+mn-ea` 等引用 `fontScheme`；实际字体获取走 `FontResolver.ResolveForScript`（`ConversionOptions.FontDirectories`/`FontFallbacks`/`DefaultFontFamily`）：中文字符若请求字体不含 CJK 字形（如 Arial/Calibri）按 `DefaultFontFamily` → `FontFallbacks` → SimHei/微软雅黑/宋体回退，拉丁字符仍用请求字体（2026-12-29 修复）。斜体：中文字符回退到 `SimHei` 等无斜体变体的字体时由写入器做合成斜体（文本矩阵斜切 tan 12°），`Arial` 等自带斜体变体的西文仍用 `ariali.ttf` 真斜体；`EmitLine` 合并相邻 run 时比较 `Italic`，直体与斜体不合并（2026-12-29 补充）。
 
 ## 4. 布局引擎职责
 

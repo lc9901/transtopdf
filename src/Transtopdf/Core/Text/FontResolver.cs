@@ -310,9 +310,24 @@ internal sealed class FontResolver : IDisposable
             byte[] data = File.ReadAllBytes(path);
             int faceIndex = SelectFace(data, requestedFamily, fileName);
             string family = requestedFamily.Length > 0 ? requestedFamily : Path.GetFileNameWithoutExtension(fileName);
-            return new FontSource(family, data, faceIndex, bold, italic);
+            // 请求斜体但选中的文件本身不是斜体（如 SimHei / SimSun 没有斜体变体）时标记合成斜体，
+            // 由 PDF 写入器做文本矩阵斜切；字体自身带斜体（ariali.ttf 等）或未请求斜体则不需要。
+            bool syntheticItalic = italic && !HasItalicGlyphs(data, faceIndex);
+            return new FontSource(family, data, faceIndex, bold, italic, syntheticItalic);
         }
         return null;
+    }
+
+    /// <summary>
+    /// 字体文件是否自带斜体字形：优先看 head/OS/2 样式位，兼看 PostScript 名的 Italic/Oblique 后缀
+    /// （少数开源斜体只体现在命名而漏写样式位）。
+    /// </summary>
+    private static bool HasItalicGlyphs(byte[] data, int faceIndex)
+    {
+        TrueTypeFont parsed = TrueTypeFont.Parse(data, faceIndex, requireCmap: false);
+        if (parsed.IsItalic) return true;
+        return parsed.PostScriptName.Contains("Italic", StringComparison.OrdinalIgnoreCase) ||
+               parsed.PostScriptName.Contains("Oblique", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>

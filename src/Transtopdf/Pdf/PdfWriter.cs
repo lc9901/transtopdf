@@ -24,6 +24,9 @@ internal sealed class PdfWriter
 {
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
+    /// <summary>合成斜体的文本矩阵斜切系数 tan(12°)，与 Word/WPS 对无斜体字形字体的倾斜角度一致量级。</summary>
+    private const double SyntheticItalicSkew = 0.2126;
+
     private readonly List<byte[]> _objects = new();
     private readonly Dictionary<string, FontGroup> _fontGroups = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ImageGroup> _imageGroups = new(StringComparer.Ordinal);
@@ -516,12 +519,17 @@ internal sealed class PdfWriter
         var f = group.Font;
         double scale = 1000.0 / f.UnitsPerEm;
 
+        // 合成斜体：字体自身没有斜体字形（如 SimHei / SimSun）时，用文本矩阵斜切模拟 Word/WPS 的仿斜体。
+        // PDF 文本矩阵 [a b c d e f] 中 c 为 y 对 x 的耦合：c = tan(12°) ≈ 0.2126，字形顶部向右倾，
+        // 基线（y=0）位置不变；TJ 字距仍沿 x 轴，文本抽取与 /ToUnicode 不受影响。
+        string skew = text.Font.SyntheticItalic ? Fmt(SyntheticItalicSkew) : "0";
         content.Append("BT\n/F").Append(group.ResourceId).Append(' ')
             .Append(Fmt(text.FontSize)).Append(" Tf\n")
             .Append(Fmt(text.Color.R / 255.0)).Append(' ')
             .Append(Fmt(text.Color.G / 255.0)).Append(' ')
             .Append(Fmt(text.Color.B / 255.0)).Append(" rg\n")
-            .Append("1 0 0 1 ").Append(Fmt(text.X)).Append(' ').Append(Fmt(text.BaselineY)).Append(" Tm\n[");
+            .Append("1 0 ").Append(skew).Append(" 1 ")
+            .Append(Fmt(text.X)).Append(' ').Append(Fmt(text.BaselineY)).Append(" Tm\n[");
 
         for (int i = 0; i < text.Glyphs.Count; i++)
         {

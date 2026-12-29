@@ -101,7 +101,7 @@ public static class XlsxConverter
 }
 ```
 
-- 复用现有 `ConversionOptions`：`FontDirectories`/`FontFallbacks`/`DefaultFontFamily`/ZIP 安全上限/`ImageFallback` 均适用于 XLSX；单元格文本按字符脚本经 `FontResolver.ResolveForScript` 选字体，中文字符落到不含 CJK 字形的字体（如 Arial）时按 `DefaultFontFamily` → `FontFallbacks` → SimHei/微软雅黑/宋体回退；XLSX 专属选项（如最大单元格数/最大文本长度保护）在 3.1 实现时提出，默认值不改变现有行为。
+- 复用现有 `ConversionOptions`：`FontDirectories`/`FontFallbacks`/`DefaultFontFamily`/ZIP 安全上限/`ImageFallback` 均适用于 XLSX；单元格文本按字符脚本经 `FontResolver.ResolveForScript` 选字体，中文字符落到不含 CJK 字形的字体（如 Arial）时按 `DefaultFontFamily` → `FontFallbacks` → SimHei/微软雅黑/宋体回退；XLSX 专属选项（如最大单元格数/最大文本长度保护）在 3.1 实现时提出，默认值不改变现有行为。斜体：`<i/>` 字体的中文段回退到 `SimHei` 等无斜体变体字体时由写入器做合成斜体（文本矩阵斜切 tan 12°），西文段（如 `Arial`）使用自带斜体文件（`ariali.ttf`），`DrawLabel`/正文绘制按 `Font.Key` 与 `SyntheticItalic` 分段 Flush（2026-12-29 补充）。
 - 与 `DocxConverter` 相同的约定：可重入、线程安全、无静态可变状态、不暴露内部 IR、异常用 `ConversionException`。
 - 公开 API 变更与新增 `.csproj` 属审批项，确认后实施。
 

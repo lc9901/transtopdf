@@ -19,6 +19,10 @@ internal sealed class TrueTypeFont
     public int UnitsPerEm { get; }
     public int NumGlyphs { get; }
     public bool IsCff { get; }
+    /// <summary>字体自带粗体字形（head.macStyle bit0 或 OS/2.fsSelection bit5）。</summary>
+    public bool IsBold { get; }
+    /// <summary>字体自带斜体/倾斜字形（head.macStyle bit1 或 OS/2.fsSelection bit0）。</summary>
+    public bool IsItalic { get; }
     public string PostScriptName { get; }
     public int XMin { get; }
     public int YMin { get; }
@@ -61,6 +65,15 @@ internal sealed class TrueTypeFont
         YMin = I16(data, head.Offset + 38);
         XMax = I16(data, head.Offset + 40);
         YMax = I16(data, head.Offset + 42);
+
+        // 样式位：head.macStyle（偏移 44）bit0 粗体 / bit1 斜体；OS/2.fsSelection（偏移 62）bit5 粗体 / bit0 斜体。
+        // 两处都是 OS/2 规范要求同步写入的标记，取或集以兼容只写其中一个的字体。
+        int macStyle = head.Length >= 46 ? U16(data, head.Offset + 44) : 0;
+        int fsSelection = 0;
+        if (_tables.TryGetValue("OS/2", out var os2) && os2.Length >= 64)
+            fsSelection = U16(data, os2.Offset + 62);
+        IsBold = (macStyle & 0x0001) != 0 || (fsSelection & 0x0020) != 0;
+        IsItalic = (macStyle & 0x0002) != 0 || (fsSelection & 0x0001) != 0;
 
         var hhea = RequireTable("hhea");
         Ascent = I16(data, hhea.Offset + 4);
