@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <Description>手工验证与演示用，不进入 NuGet 主包；阶段 1 再改为 Exe 并添加 Program.cs。</Description>
+    <OutputType>Exe</OutputType>
+    <Description>手工验证与演示用命令行：单文件转换、多图合并、批量转换样本目录，不进入 NuGet 主包。</Description>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
