@@ -10,12 +10,12 @@
 
 | 文件 | 职责 |
 |---|---|
-| `src/Transtopdf.Markdown/MarkdownModel.cs` | `MarkdownDocument`、`MdBlock` 派生记录、`MdRun`、`MdRunFlags` |
-| `src/Transtopdf.Markdown/MarkdownParser.cs` | 块级与行内解析；`MaxInputBytes = 50 MB`、`MaxBlocks = 100_000`、`MaxNesting = 8` |
-| `src/Transtopdf.Markdown/MarkdownLayoutEngine.cs` | 唯一几何来源：版式常量、折行、字体分段、分页、各类块绘制、链接注释 |
+| `src/Transtopdf/Markdown/MarkdownModel.cs` | `MarkdownDocument`、`MdBlock` 派生记录、`MdRun`、`MdRunFlags` |
+| `src/Transtopdf/Markdown/MarkdownParser.cs` | 块级与行内解析；`MaxInputBytes = 50 MB`、`MaxBlocks = 100_000`、`MaxNesting = 8` |
+| `src/Transtopdf/Markdown/MarkdownLayoutEngine.cs` | 唯一几何来源：版式常量、折行、字体分段、分页、各类块绘制、链接注释 |
 | `src/Transtopdf/MarkdownConverter.cs` | 公开门面（流 + `imageBaseDirectory`、路径重载自动取源 md 所在目录、异步） |
 
-引用 `Transtopdf.PlainText`（复用 `PlainTextEncoding.Decode` 与 `WarningSink`）与 `Transtopdf.Core`（`FontResolver`、`PdfImageSource`、`LinkUriPolicy`）；两个内部访问依赖 `InternalsVisibleTo Transtopdf.Markdown`。
+引用 PlainText 模块（复用 `PlainTextEncoding.Decode` 与 `WarningSink`）与 Core 模块（`FontResolver`、`PdfImageSource`、`LinkUriPolicy`）；D21 合并为单程序集后同程序集内直接可见，无需 `InternalsVisibleTo`。
 
 ## 2. 解析硬事实
 

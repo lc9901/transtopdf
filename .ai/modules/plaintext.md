@@ -10,10 +10,10 @@
 
 | 文件 | 职责 |
 |---|---|
-| `src/Transtopdf.PlainText/Model.cs` | `PlainTextModel`（`Lines`、`EncodingName`）、`PlainTextLine(Text, StartsNewPage)`、`WarningSink` |
-| `src/Transtopdf.PlainText/PlainTextEncoding.cs` | 编码探测与解码（`Decode` 返回 `(Text, EncodingName)`） |
-| `src/Transtopdf.PlainText/PlainTextParser.cs` | 读字节（`MaxInputBytes = 50 MB`，超限抛 `ConversionException`）、解码、换行/换页/控制字符处理、`MaxLines = 200_000` 截断 |
-| `src/Transtopdf.PlainText/PlainTextLayoutEngine.cs` | 版式常量与折行/分页/绘制；`MaxPages = 500` |
+| `src/Transtopdf/PlainText/Model.cs` | `PlainTextModel`（`Lines`、`EncodingName`）、`PlainTextLine(Text, StartsNewPage)`、`WarningSink` |
+| `src/Transtopdf/PlainText/PlainTextEncoding.cs` | 编码探测与解码（`Decode` 返回 `(Text, EncodingName)`） |
+| `src/Transtopdf/PlainText/PlainTextParser.cs` | 读字节（`MaxInputBytes = 50 MB`，超限抛 `ConversionException`）、解码、换行/换页/控制字符处理、`MaxLines = 200_000` 截断 |
+| `src/Transtopdf/PlainText/PlainTextLayoutEngine.cs` | 版式常量与折行/分页/绘制；`MaxPages = 500` |
 | `src/Transtopdf/TxtConverter.cs` | 公开门面（4 重载，与其它 Converter 同构） |
 
 命名空间是 **`Transtopdf.PlainText`**，不是 `Transtopdf.Text`（后者会遮蔽 OpenXml 的 `Text` 类，导致测试项目大面积 CS0118）。

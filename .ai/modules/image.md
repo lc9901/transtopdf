@@ -10,11 +10,11 @@
 
 | 文件 | 职责 |
 |---|---|
-| `src/Transtopdf.Image/Model.cs` | `WarningSink`、`ImageInput`（`MaxImageBytes = 100 MB`，`Read` / `ReadFile` 超限抛 `ConversionException`） |
-| `src/Transtopdf.Image/ImageLayoutEngine.cs` | 唯一几何来源：页尺寸选择、等比缩放居中、格式回退、`MaxPages = 500` |
+| `src/Transtopdf/Image/Model.cs` | `WarningSink`、`ImageInput`（`MaxImageBytes = 100 MB`，`Read` / `ReadFile` 超限抛 `ConversionException`） |
+| `src/Transtopdf/Image/ImageLayoutEngine.cs` | 唯一几何来源：页尺寸选择、等比缩放居中、格式回退、`MaxPages = 500` |
 | `src/Transtopdf/ImageConverter.cs` | 公开门面（流/字节列表/单文件/文件列表 + 异步） |
 
-命名空间 `Transtopdf.Image`；`Transtopdf.Image` **不引用字体相关内部 API**（纯图片 PDF 无字体对象），只有 `Transtopdf.Markdown` 与测试通过 `InternalsVisibleTo` 访问内部类型。
+命名空间 `Transtopdf.Image`；`Image` 模块 **不引用字体相关内部 API**（纯图片 PDF 无字体对象），测试经 `InternalsVisibleTo Transtopdf.Tests` 访问内部类型。
 
 ## 2. 硬事实
 

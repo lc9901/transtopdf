@@ -6,10 +6,13 @@
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
 
-    <Authors>Transtopdf</Authors>
-    <Company>Transtopdf</Company>
-    <Version>0.1.0</Version>
+    <Authors>chp</Authors>
+    <Company>chp</Company>
+    <Copyright>Copyright (c) 2026 chp</Copyright>
+    <Version>0.1.0-preview.1</Version>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/lc9901/transtopdf</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/lc9901/transtopdf</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <EmbedUntrackedSources>true</EmbedUntrackedSources>
