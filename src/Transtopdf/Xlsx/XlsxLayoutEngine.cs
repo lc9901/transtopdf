@@ -28,7 +28,6 @@ internal sealed class XlsxLayoutEngine
     private readonly FontResolver _fonts;
     private readonly WarningSink _warnings;
     private readonly Dictionary<(string? Family, bool Bold, bool Italic, bool EastAsian), FontSource> _fontCache = new();
-    private readonly Dictionary<string, bool> _cjkSupport = new(StringComparer.OrdinalIgnoreCase);
     // 当前工作表的条件格式解析结果（Layout 按工作表顺序同步布局，逐表重置）
     private SheetModel? _currentSheet;
     private List<ResolvedConditional> _conditionals = new();
@@ -980,26 +979,10 @@ internal sealed class XlsxLayoutEngine
     {
         var key = (style.Family, style.Bold, style.Italic, eastAsian);
         if (_fontCache.TryGetValue(key, out var cached)) return cached;
-        FontSource font;
-        if (eastAsian && !string.IsNullOrWhiteSpace(style.Family) &&
-            !SupportsCjk(style.Family, style.Bold, style.Italic))
-            font = _fonts.Resolve("SimHei", style.Bold, style.Italic);
-        else
-            font = _fonts.Resolve(style.Family, style.Bold, style.Italic);
+        // 中文字符落到不含 CJK 字形的字体（如 Arial）时按统一回退链选字体
+        FontSource font = _fonts.ResolveForScript(style.Family, style.Bold, style.Italic, eastAsian);
         _fontCache[key] = font;
         return font;
-    }
-
-    private bool SupportsCjk(string family, bool bold, bool italic)
-    {
-        FontSource font = _fonts.Resolve(family, bold, italic);
-        if (!_cjkSupport.TryGetValue(font.Key, out bool ok))
-        {
-            var glyphs = _fonts.Shape("中", font);
-            ok = glyphs.Count > 0 && glyphs[0].GlyphId != 0;
-            _cjkSupport[font.Key] = ok;
-        }
-        return ok;
     }
 
     private static bool IsEastAsian(char c)

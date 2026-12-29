@@ -47,7 +47,7 @@ IR 类型全部为 `internal`，不暴露到公开 API。
 - 单位统一换算为 **PDF point**（1 pt = 1/72 in）：twip ÷ 20，EMU ÷ 12700。
 - 坐标系统一为 PDF 原始坐标系：原点在页面左下角，Y 轴向上。
 - 样式优先级：默认样式 → `basedOn` 链 → 段落样式 → 直接 `pPr` → 字符样式 → 直接 `rPr`。
-- 中文字体回退顺序按主题字体（`theme1.xml` 的 `ea` / `latin`）→ 段落指定字体 → `ConversionOptions.FontFallbacks` → 系统默认。
+- 字体解析：`FontResolver` 将家族名规范化（去引号、去 `(...)` 后缀、去空格）后匹配内置已知字体表（含常规/粗体/斜体/粗斜体四个变体文件）或字体目录内同名文件；TTC 按 PostScript 名称精确匹配 face。`w:rFonts` 的西文槽（`ascii`/`hAnsi` 及 `asciiTheme`/`hAnsiTheme`）与东亚槽（`eastAsia`/`eastAsiaTheme`）分离保存，主题引用经 `word/theme/theme1.xml` 的 `a:fontScheme`（`majorFont`/`minorFont` 的 `latin`/`ea`，`ea` 为空时按 `script="Hans"` → Hant → Jpan → Hang 取东亚字体）解析；`docDefaults` 未声明字体时以主题次字体补齐。布局按字符脚本分派字体（东亚字符用东亚槽、拉丁字符用西文槽）：任一脚本字体缺少中文字形时，由 `FontResolver.ResolveForScript` 按 `ConversionOptions.DefaultFontFamily` → `FontFallbacks` → `SimHei`/`Microsoft YaHei`/`SimSun` 回退，避免中文落到 `.notdef`。`w:b w:val="0"`/`w:i w:val="0"` 显式取消样式继承的粗体/斜体。
 
 ## 4. 布局引擎职责
 

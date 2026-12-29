@@ -31,10 +31,17 @@ internal sealed class ParagraphProperties
 internal sealed class RunProperties
 {
     public string? StyleId { get; set; }
-    public string? FontFamily { get; set; }
+    /// <summary>西文字体家族名（w:rFonts/@ascii 或 @hAnsi，或由 asciiTheme/hAnsiTheme 解析）。</summary>
+    public string? AsciiFont { get; set; }
+    /// <summary>东亚字体家族名（w:rFonts/@eastAsia 或由 eastAsiaTheme 解析）。</summary>
+    public string? EastAsiaFont { get; set; }
     public double? FontSize { get; set; }
     public bool Bold { get; set; }
+    /// <summary>rPr 中是否显式出现过 w:b（用于允许 w:b w:val="0" 取消样式继承的粗体）。</summary>
+    public bool BoldSet { get; set; }
     public bool Italic { get; set; }
+    /// <summary>rPr 中是否显式出现过 w:i（用于允许 w:i w:val="0" 取消样式继承的斜体）。</summary>
+    public bool ItalicSet { get; set; }
     public bool Underline { get; set; }
     public bool Strike { get; set; }
     public bool Superscript { get; set; }

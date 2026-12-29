@@ -30,7 +30,7 @@ internal sealed class TrueTypeFont
     public IReadOnlyDictionary<uint, ushort> UnicodeToGlyph { get; }
     public IReadOnlyDictionary<ushort, uint> GlyphToUnicode { get; }
 
-    private TrueTypeFont(byte[] data, int faceOffset, string postScriptName)
+    private TrueTypeFont(byte[] data, int faceOffset, string postScriptName, bool requireCmap)
     {
         _data = data;
         EnsureRange(data, faceOffset, 12);
@@ -87,11 +87,28 @@ internal sealed class TrueTypeFont
         }
 
         PostScriptName = postScriptName;
-        UnicodeToGlyph = ParseCmap();
-        GlyphToUnicode = InvertCmap(UnicodeToGlyph);
+        if (requireCmap)
+        {
+            UnicodeToGlyph = ParseCmap();
+            GlyphToUnicode = InvertCmap(UnicodeToGlyph);
+        }
+        else
+        {
+            // 调用方只需度量/表信息（unitsPerEm、子集 numGlyphs 校验）时跳过 cmap：
+            // 大字体可省去数万条映射构建；子集字体也可能已无可解析的 Unicode 子表（如仅含 .notdef）
+            UnicodeToGlyph = EmptyUnicodeMap;
+            GlyphToUnicode = EmptyGlyphMap;
+        }
     }
 
-    public static TrueTypeFont Parse(byte[] data, int faceIndex)
+    private static readonly Dictionary<uint, ushort> EmptyUnicodeMap = new();
+    private static readonly Dictionary<ushort, uint> EmptyGlyphMap = new();
+
+    /// <param name="requireCmap">
+    /// 是否必须解析出可用的 Unicode cmap（format 4/12）。为 false 时不解析 cmap，
+    /// <see cref="UnicodeToGlyph"/> / <see cref="GlyphToUnicode"/> 为空字典。
+    /// </param>
+    public static TrueTypeFont Parse(byte[] data, int faceIndex, bool requireCmap = true)
     {
         if (data is null || data.Length < 12)
             throw new ConversionException("字体字节过短，不是有效的 SFNT/TTC 文件。");
@@ -113,7 +130,7 @@ internal sealed class TrueTypeFont
         }
 
         string name = ReadPostScriptName(data, faceOffset);
-        return new TrueTypeFont(data, faceOffset, name);
+        return new TrueTypeFont(data, faceOffset, name, requireCmap);
     }
 
     public int GetAdvanceWidth(ushort glyphId)

@@ -36,8 +36,10 @@ internal static partial class DocxParser
         var mainPart = package.MainDocumentPart
             ?? throw new ConversionException("DOCX 缺少主文档部件 word/document.xml。");
 
+        var theme = ParseTheme(LoadPart(mainPart.ThemePart
+            ?? mainPart.GetPartsOfType<ThemePart>().FirstOrDefault()));
         var styles = ParseStyles(LoadPart(mainPart.StyleDefinitionsPart
-            ?? mainPart.GetPartsOfType<StyleDefinitionsPart>().FirstOrDefault()));
+            ?? mainPart.GetPartsOfType<StyleDefinitionsPart>().FirstOrDefault()), theme);
         var numbering = ParseNumbering(LoadPart(mainPart.NumberingDefinitionsPart
             ?? mainPart.GetPartsOfType<NumberingDefinitionsPart>().FirstOrDefault()));
         var settings = LoadPart(mainPart.DocumentSettingsPart
@@ -53,19 +55,19 @@ internal static partial class DocxParser
             mainPart.EndnotesPart ?? mainPart.GetPartsOfType<EndnotesPart>().FirstOrDefault(),
             isEndnote: true, defaultTabStop, options);
 
-        var mainContext = CreateParseContext(mainPart, defaultTabStop, options);
+        var mainContext = CreateParseContext(mainPart, defaultTabStop, options, theme);
         var headerFooters = new Dictionary<string, HeaderFooterModel>(StringComparer.Ordinal);
         foreach (var part in mainPart.HeaderParts)
             headerFooters[mainPart.GetIdOfPart(part)] = new HeaderFooterModel
             {
                 Blocks = ParseBlocks(LoadPart(part)?.Root ?? throw new ConversionException("页眉部件为空。"),
-                    CreateParseContext(part, defaultTabStop, options))
+                    CreateParseContext(part, defaultTabStop, options, theme))
             };
         foreach (var part in mainPart.FooterParts)
             headerFooters[mainPart.GetIdOfPart(part)] = new HeaderFooterModel
             {
                 Blocks = ParseBlocks(LoadPart(part)?.Root ?? throw new ConversionException("页脚部件为空。"),
-                    CreateParseContext(part, defaultTabStop, options))
+                    CreateParseContext(part, defaultTabStop, options, theme))
             };
 
         var documentRoot = LoadPart(mainPart)?.Root
@@ -249,7 +251,8 @@ internal static partial class DocxParser
     /// 为单个 part 建立解析上下文：图片按该 part 的 rId 关系解析，
     /// 超链接按该 part 的 HyperlinkRelationship 解析并做协议白名单校验。
     /// </summary>
-    private static ParseContext CreateParseContext(OpenXmlPart part, double defaultTabStop, ConversionOptions options)
+    private static ParseContext CreateParseContext(OpenXmlPart part, double defaultTabStop,
+        ConversionOptions options, ThemeFonts? theme = null)
     {
         var imageResolver = CreateImageResolver(part, options);
         var linkCache = new Dictionary<string, string?>(StringComparer.Ordinal);
@@ -282,6 +285,7 @@ internal static partial class DocxParser
             DefaultTabStop = defaultTabStop,
             ResolveImage = imageResolver,
             ResolveHyperlink = ResolveHyperlink,
+            Theme = theme,
         };
     }
 
@@ -434,17 +438,65 @@ internal static partial class DocxParser
         section.ColumnCount = Math.Clamp(count, 1, MaxColumnCount);
     }
 
-    private static StyleSheet ParseStyles(XDocument? doc)
+    /// <summary>
+    /// 解析主题字体部件 word/theme/theme1.xml 的 a:fontScheme（majorFont / minorFont）。
+    /// 多数 Office 主题的 a:ea 为空，此时按 script="Hans"（简中）→ Hant → Jpan → Hang 取东亚字体；
+    /// 主题缺失或结构不完整返回 null，调用方回退到显式字体与默认字体链。
+    /// </summary>
+    private static ThemeFonts? ParseTheme(XDocument? doc)
+    {
+        var fontScheme = doc?.Root?.Element(A + "themeElements")?.Element(A + "fontScheme");
+        if (fontScheme is null) return null;
+
+        static (string? Latin, string? EastAsian) ReadEntry(XElement? entry)
+        {
+            if (entry is null) return (null, null);
+            string? latin = NormalizeTypeface(Attr(entry.Element(A + "latin"), "typeface"));
+            string? eastAsian = NormalizeTypeface(Attr(entry.Element(A + "ea"), "typeface"));
+            if (eastAsian is null)
+            {
+                foreach (string script in new[] { "Hans", "Hant", "Jpan", "Hang" })
+                {
+                    var font = entry.Elements(A + "font").FirstOrDefault(e =>
+                        string.Equals(Attr(e, "script"), script, StringComparison.OrdinalIgnoreCase));
+                    eastAsian = NormalizeTypeface(Attr(font, "typeface"));
+                    if (eastAsian is not null) break;
+                }
+            }
+            return (latin, eastAsian);
+        }
+
+        static string? NormalizeTypeface(string? face)
+            => string.IsNullOrWhiteSpace(face) ? null : face.Trim();
+
+        var major = ReadEntry(fontScheme.Element(A + "majorFont"));
+        var minor = ReadEntry(fontScheme.Element(A + "minorFont"));
+        if (major.Latin is null && major.EastAsian is null && minor.Latin is null && minor.EastAsian is null)
+            return null;
+        return new ThemeFonts
+        {
+            MajorLatin = major.Latin,
+            MajorEastAsian = major.EastAsian,
+            MinorLatin = minor.Latin,
+            MinorEastAsian = minor.EastAsian,
+        };
+    }
+
+    private static StyleSheet ParseStyles(XDocument? doc, ThemeFonts? theme = null)
     {
         var sheet = new StyleSheet();
         var root = doc?.Root;
-        if (root is null) return sheet;
+        if (root is null)
+        {
+            ApplyThemeDefaults(sheet, theme);
+            return sheet;
+        }
 
         var defaults = root.Element(W + "docDefaults");
         var pPrDefault = defaults?.Element(W + "pPrDefault")?.Element(W + "pPr");
         var rPrDefault = defaults?.Element(W + "rPrDefault")?.Element(W + "rPr");
         if (pPrDefault is not null) ApplyParagraphXml(sheet.DefaultParagraph, pPrDefault);
-        if (rPrDefault is not null) ApplyRunXml(sheet.DefaultRun, rPrDefault);
+        if (rPrDefault is not null) ApplyRunXml(sheet.DefaultRun, rPrDefault, theme);
 
         foreach (var style in root.Elements(W + "style"))
         {
@@ -462,7 +514,7 @@ internal static partial class DocxParser
                 var pPr = style.Element(W + "pPr");
                 if (pPr is not null) ApplyParagraphXml(def.Paragraph, pPr);
                 var rPr = style.Element(W + "rPr");
-                if (rPr is not null) ApplyRunXml(def.Run, rPr);
+                if (rPr is not null) ApplyRunXml(def.Run, rPr, theme);
                 sheet.ParagraphStyles[id] = def;
                 if (isDefault) sheet.DefaultParagraphStyleId = id;
             }
@@ -473,12 +525,23 @@ internal static partial class DocxParser
                     BasedOn = Attr(style.Element(W + "basedOn"), "val"),
                 };
                 var rPr = style.Element(W + "rPr");
-                if (rPr is not null) ApplyRunXml(def.Run, rPr);
+                if (rPr is not null) ApplyRunXml(def.Run, rPr, theme);
                 sheet.CharacterStyles[id] = def;
                 if (isDefault) sheet.DefaultCharacterStyleId = id;
             }
         }
+        ApplyThemeDefaults(sheet, theme);
         return sheet;
+    }
+
+    /// <summary>docDefaults 未声明字体时，以主题次字体（正文默认）补齐，使未指定字体的文档按 Word 默认字形渲染。</summary>
+    private static void ApplyThemeDefaults(StyleSheet sheet, ThemeFonts? theme)
+    {
+        if (theme is null) return;
+        if (string.IsNullOrWhiteSpace(sheet.DefaultRun.AsciiFont))
+            sheet.DefaultRun.AsciiFont = theme.MinorLatin;
+        if (string.IsNullOrWhiteSpace(sheet.DefaultRun.EastAsiaFont))
+            sheet.DefaultRun.EastAsiaFont = theme.MinorEastAsian;
     }
 
     private static NumberingModel ParseNumbering(XDocument? doc)
@@ -621,24 +684,37 @@ internal static partial class DocxParser
         target.TabStops.Sort();
     }
 
-    internal static void ApplyRunXml(RunProperties target, XElement rPr)
+    internal static void ApplyRunXml(RunProperties target, XElement rPr, ThemeFonts? theme = null)
     {
         target.StyleId = Attr(rPr.Element(W + "rStyle"), "val") ?? target.StyleId;
         if (rPr.Element(W + "rFonts") is { } fonts)
         {
-            string? font = Attr(fonts, "eastAsia") ?? Attr(fonts, "ascii") ?? Attr(fonts, "hAnsi");
-            if (!string.IsNullOrWhiteSpace(font)) target.FontFamily = font;
+            // 西文槽取 ascii → hAnsi → asciiTheme → hAnsiTheme，东亚槽取 eastAsia → eastAsiaTheme；
+            // 两槽分离保存，排版时按字符脚本分别取字体（中文用东亚字体、拉丁字母用西文字体）。
+            string? ascii = FirstNonEmpty(
+                Attr(fonts, "ascii"), Attr(fonts, "hAnsi"),
+                theme?.Resolve(Attr(fonts, "asciiTheme"), eastAsian: false),
+                theme?.Resolve(Attr(fonts, "hAnsiTheme"), eastAsian: false));
+            string? eastAsia = FirstNonEmpty(
+                Attr(fonts, "eastAsia"),
+                theme?.Resolve(Attr(fonts, "eastAsiaTheme"), eastAsian: true));
+            if (ascii is not null) target.AsciiFont = ascii;
+            if (eastAsia is not null) target.EastAsiaFont = eastAsia;
         }
         if (rPr.Element(W + "sz") is { } sz && double.TryParse(Attr(sz, "val"), NumberStyles.Float, Inv, out double size))
             target.FontSize = size / 2.0;
-        if (rPr.Element(W + "b") is { } b && Attr(b, "val") != "0" && Attr(b, "val") != "false")
-            target.Bold = true;
-        else if (rPr.Element(W + "b") is not null)
-            target.Bold = false;
-        if (rPr.Element(W + "i") is { } i && Attr(i, "val") != "0" && Attr(i, "val") != "false")
-            target.Italic = true;
-        else if (rPr.Element(W + "i") is not null)
-            target.Italic = false;
+        if (rPr.Element(W + "b") is { } b)
+        {
+            target.BoldSet = true;
+            string? val = Attr(b, "val");
+            target.Bold = val is null || (val != "0" && val != "false" && val != "off");
+        }
+        if (rPr.Element(W + "i") is { } i)
+        {
+            target.ItalicSet = true;
+            string? val = Attr(i, "val");
+            target.Italic = val is null || (val != "0" && val != "false" && val != "off");
+        }
         if (rPr.Element(W + "u") is { } u && Attr(u, "val") != "none")
             target.Underline = true;
         if (rPr.Element(W + "strike") is { } strike && Attr(strike, "val") != "0" && Attr(strike, "val") != "false")
@@ -650,5 +726,12 @@ internal static partial class DocxParser
             target.CharacterSpacing = sp / 20.0;
         if (rPr.Element(W + "vertAlign") is { } vertAlign)
             target.Superscript = Attr(vertAlign, "val") == "superscript";
+    }
+
+    private static string? FirstNonEmpty(params string?[] values)
+    {
+        foreach (string? value in values)
+            if (!string.IsNullOrWhiteSpace(value)) return value;
+        return null;
     }
 }

@@ -312,7 +312,9 @@ internal sealed class PdfWriter
             return WriteCffFontObjects(group);
 
         byte[] subset = HarfBuzzNative.SubsetOnce(group.Source.Data, group.Source.FaceIndex, group.UsedGlyphs.Keys);
-        var subsetFont = TrueTypeFont.Parse(subset, 0);
+        // 子集可能只含 .notdef（整组文字都落到 GID 0，如目标字体无该字符且未回退），
+        // 此时 cmap 无可解析的 format 4/12 子表，解析时不能强制要求 cmap。
+        var subsetFont = TrueTypeFont.Parse(subset, 0, requireCmap: false);
         // RETAIN_GIDS 保留 GID 数值但会把 numGlyphs 收缩到最大保留 GID + 1
         int maxUsedGid = group.UsedGlyphs.Keys.Count > 0 ? group.UsedGlyphs.Keys.Max() : 0;
         if (subsetFont.NumGlyphs <= maxUsedGid)
@@ -377,7 +379,7 @@ internal sealed class PdfWriter
 
         CompactSubsetResult subset = HarfBuzzNative.SubsetCompactOnce(
             group.Source.Data, group.Source.FaceIndex, group.UsedGlyphs.Keys);
-        var subsetFont = TrueTypeFont.Parse(subset.Data, 0);
+        var subsetFont = TrueTypeFont.Parse(subset.Data, 0, requireCmap: false);
         if (!subsetFont.IsCff || !subsetFont.TryGetTableRange("CFF ", out int cffOffset, out int cffLength))
             throw new ConversionException("CFF 字体子集化结果缺少 'CFF ' 表。");
 

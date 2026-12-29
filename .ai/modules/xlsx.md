@@ -51,7 +51,7 @@
 2. **`fitToWidth`/`fitToHeight` 要看 `fitToPage` 开关**：`sheetPr/pageSetUpPr@fitToPage="1"` 未开时，Excel 只用 `scale`；忽略这个开关会让“调整为 1 页宽”的表格被错误缩放。
 3. **共享字符串必须拼接富文本**：`x:si` 下可能是多个 `x:r/x:t` 片段（部分片段带 `xml:space="preserve"`），只读 `x:si/x:t` 会丢文字；同理 `inlineStr` 在 `x:is` 下。
 4. **样式表根元素是 `x:styleSheet`（大写 S）**，不是 `stylesheet`；写错会误判「缺少样式表」而丢失全部 `cellXfs`。
-5. **中英混排按字体 CJK 覆盖能力分段**：`x:font/x:name` 只有一个家族名，若请求字体对「中」返回 `.notdef`（GID 0），CJK 段回退 SimHei；字体切换处必须累加上一分段宽度再推进 `runX`，否则整段文字叠印在同一坐标。页眉页脚（`DrawLabel`）同理按 `piece.Font.Key` 分段 Flush，逐段 `cursorX += runWidth`。
+5. **中英混排按字体 CJK 覆盖能力分段**：`x:font/x:name` 只有一个家族名，经 `FontResolver.ResolveForScript` 解析——若请求字体对「中」返回 `.notdef`（GID 0），CJK 段按 `DefaultFontFamily` → `FontFallbacks` → SimHei/微软雅黑/宋体回退；字体切换处必须累加上一分段宽度再推进 `runX`，否则整段文字叠印在同一坐标。页眉页脚（`DrawLabel`）同理按 `piece.Font.Key` 分段 Flush，逐段 `cursorX += runWidth`。
 6. **打印标题行/列与正文四块拼接**：每页由「左上角标题交点、顶部标题行、左侧标题列、正文区」四块按 `contentLeft/contentTop` 与 `titleW/titleH` 偏移各自 `DrawBlock`；标题必须在打印区域起始行/列，否则告警忽略；标题分组不得参与正文切组（`SplitGroups` 只切正文），否则会重复绘制标题并多出空白页。
 7. **`NumberFormatter` 判断顺序**：先看 `CellStyleModel.NumFmtCode` 是否为空，为空才用 `NumFmtId` 查内置表；否则带自定义码但 `numFmtId=0` 的单元格会被误判为 General。负值取四段式第 2 段、零取第 3 段；`Math.Round(..., AwayFromZero)` 才符合 Excel 的 1234.5→`$1,235`。
 8. **`xdr` 锚点的 `from`/`to`/`pos`/`ext` 是元素**：`col`/`colOff`/`row`/`rowOff`、`x`/`y`、`cx`/`cy` 都是 XML 子元素文本而非属性，按属性读会全部得到 0（表现为图片全挤在 A1 或被当成 0 尺寸跳过）。

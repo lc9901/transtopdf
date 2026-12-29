@@ -25,7 +25,9 @@
 - **CFF / OTF**：必须用**紧凑子集**（不设 `RETAIN_GIDS`，否则 CID-keyed CFF 仍保留全部原 GID 空间，Noto Sans CJK 12 字子集达 690 KB），再用 `hb_subset_plan_old_to_new_glyph_mapping` 取 old→new GID 映射，经 `CFF ` 表 `charset` 把新 GID 还原为原 CID 作为 PDF 编码（ISO 32000-1 §9.7.4.2：name-keyed CFF 的 CID = 新 GID 直接查 CharStrings INDEX；CID-keyed CFF 用 charset 由 CID 反查 GID），内容流按新编码重写。实测 Noto Sans CJK SC（16.4 MB / 65,535 字形）12 字：紧凑子集 5,336 B、PDF 5,928 B（`RETAIN_GIDS` 为 689,584 B）。
 - 注意：HarfBuzzSharp 15.0.0 native 的 `hb_subset_plan_execute_or_fail` 实际返回 **face 句柄**而非 blob，须再 `hb_face_reference_blob` 取字节；CFF2 可变字体明确抛错（暂不支持）。
 - `hb-subset` 位于 HarfBuzzSharp 自带的 native `libharfbuzz` 中，托管 API 未暴露 `Subsetter`，通过 P/Invoke 调用；参数、结构体布局与返回值检查须有单元测试。
-- TTC 先按 face index 抽取单 face 再子集化；`/BaseFont` 加 6 字母子集标签（如 `ABCDEF+SimSun`）；每个字体维护 `/ToUnicode` CMap 保证文本可检索、可抽取。
+- TTC 先按 face index 抽取单 face 再子集化；face 由 `FontResolver.SelectFace` 按 PostScript 名精确匹配（`NSimSun` 不会错配到 `SimSun`）；`/BaseFont` 加 6 字母子集标签（如 `ABCDEF+SimSun`）；每个字体维护 `/ToUnicode` CMap 保证文本可检索、可抽取。
+- 子集字体解析用 `TrueTypeFont.Parse(subset, 0, requireCmap: false)`：仅校验 `NumGlyphs > maxUsedGid`（RETAIN_GIDS 生效），不强制子集 cmap 可解析——仅含 `.notdef` 的字体组（整组 GID 0）子集 cmap 可能为空，不得据此抛错；若 cmap 存在仍校验 `UnicodeToGlyph[unicode] == gid` 防止重编号。
+- 字体回退统一走 `FontResolver.ResolveForScript(family, bold, italic, eastAsian)`：目标字体缺中文字形（如 Arial 配中文）时按 `DefaultFontFamily` → `FontFallbacks` → `SimHei`/`Microsoft YaHei`/`SimSun` 回退；已知字体表含常规/粗体/斜体/粗斜体四变体，`Normalize` 后键去空格（`Times New Roman`→`timesnewroman`）。
 - 子集失败时**不得静默回退整份嵌入**，必须报错或按 `ConversionOptions` 明确策略处理。
 - 验收：中文样本（300–500 个不同汉字）嵌入字体流总量在几十~两百 KB 量级；PDFiumCore 抽取文本与源文档一致。
 

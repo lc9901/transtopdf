@@ -18,7 +18,7 @@ internal sealed partial class LayoutEngine
     private readonly FontResolver _fonts;
     private NumberingFormatter _numbering;
     private readonly List<string> _warnings = new();
-    private readonly Dictionary<ResolvedRun, FontSource> _fontCache = new();
+    private readonly Dictionary<(ResolvedRun Run, bool EastAsian), FontSource> _fontCache = new();
 
     private int _currentPageNumber;
     private int _currentPageIndex;
@@ -261,12 +261,20 @@ internal sealed partial class LayoutEngine
 
     private PageBuilder CurrentPage => _pages[^1];
 
-    private FontSource GetFont(ResolvedRun run)
+    /// <summary>
+    /// 按字符脚本解析 run 的字体：东亚字符用 eastAsia 槽、西文用 ascii 槽（缺失时互补），
+    /// 目标字体不含中文字形时由 FontResolver 回退到支持 CJK 的字体，避免落到 .notdef。
+    /// </summary>
+    private FontSource GetFont(ResolvedRun run, bool eastAsian)
     {
-        if (!_fontCache.TryGetValue(run, out FontSource? font))
+        var key = (run, eastAsian);
+        if (!_fontCache.TryGetValue(key, out FontSource? font))
         {
-            font = _fonts.Resolve(run.FontFamily, run.Bold, run.Italic);
-            _fontCache[run] = font;
+            string? family = eastAsian
+                ? run.EastAsiaFont ?? run.AsciiFont
+                : run.AsciiFont ?? run.EastAsiaFont;
+            font = _fonts.ResolveForScript(family, run.Bold, run.Italic, eastAsian);
+            _fontCache[key] = font;
         }
         return font;
     }
@@ -300,6 +308,8 @@ internal sealed partial class LayoutEngine
     {
         public string Text = "";
         public ResolvedRun Run = new();
+        /// <summary>该片段实际使用的字体（按字符脚本选定）；由 AddTextPieces 填充。</summary>
+        public FontSource? Font;
         public IReadOnlyList<ShapedGlyph> Glyphs = Array.Empty<ShapedGlyph>();
         public double Width;
         public bool IsSpace;
@@ -476,13 +486,14 @@ internal sealed partial class LayoutEngine
                 break;
             default:
                 string label = $"[{node.Kind}]";
-                FontSource font = GetFont(run);
+                FontSource font = GetFont(run, label.Any(c => TextScript.IsEastAsian(c)));
                 var glyphs = _fonts.Shape(label, font);
                 _warnings.Add($"已以占位框替代暂不支持的对象：{node.Kind}。");
                 pieces.Add(new AtomicPiece
                 {
                     Text = label,
                     Run = run,
+                    Font = font,
                     Glyphs = glyphs,
                     Width = _fonts.MeasureWidth(glyphs, font, run.FontSize),
                     Unsupported = node,
@@ -495,50 +506,59 @@ internal sealed partial class LayoutEngine
         LinkTarget? link = null, NoteRefInfo? note = null)
     {
         if (string.IsNullOrEmpty(text)) return;
-        FontSource font = GetFont(run);
         double drawSize = RunDrawSize(run);
 
+        // 先按字符脚本切段（东亚 / 非东亚各自取字体），再在段内按空白、单词、单字切 token
         int i = 0;
         while (i < text.Length)
         {
-            char c = text[i];
-            if (char.IsWhiteSpace(c))
+            bool eastAsian = TextScript.IsEastAsian(text[i]);
+            int segmentEnd = i + 1;
+            while (segmentEnd < text.Length && TextScript.IsEastAsian(text[segmentEnd]) == eastAsian)
+                segmentEnd++;
+            FontSource font = GetFont(run, eastAsian);
+
+            while (i < segmentEnd)
             {
-                int start = i;
-                while (i < text.Length && char.IsWhiteSpace(text[i])) i++;
-                string token = text[start..i];
-                var glyphs = _fonts.Shape(token, font);
+                char c = text[i];
+                if (char.IsWhiteSpace(c))
+                {
+                    int start = i;
+                    while (i < segmentEnd && char.IsWhiteSpace(text[i])) i++;
+                    string token = text[start..i];
+                    var glyphs = _fonts.Shape(token, font);
+                    pieces.Add(new AtomicPiece
+                    {
+                        Text = token, Run = run, Font = font, Glyphs = glyphs,
+                        Width = _fonts.MeasureWidth(glyphs, font, drawSize), IsSpace = true, Link = link,
+                        Note = note,
+                    });
+                    continue;
+                }
+
+                if (IsWordChar(c))
+                {
+                    int start = i;
+                    while (i < segmentEnd && IsWordChar(text[i])) i++;
+                    string token = text[start..i];
+                    var glyphs = _fonts.Shape(token, font);
+                    pieces.Add(new AtomicPiece
+                    {
+                        Text = token, Run = run, Font = font, Glyphs = glyphs,
+                        Width = _fonts.MeasureWidth(glyphs, font, drawSize), Link = link, Note = note,
+                    });
+                    continue;
+                }
+
+                string single = text[i..(i + 1)];
+                var singleGlyphs = _fonts.Shape(single, font);
                 pieces.Add(new AtomicPiece
                 {
-                    Text = token, Run = run, Glyphs = glyphs,
-                    Width = _fonts.MeasureWidth(glyphs, font, drawSize), IsSpace = true, Link = link,
-                    Note = note,
+                    Text = single, Run = run, Font = font, Glyphs = singleGlyphs,
+                    Width = _fonts.MeasureWidth(singleGlyphs, font, drawSize), Link = link, Note = note,
                 });
-                continue;
+                i++;
             }
-
-            if (IsWordChar(c))
-            {
-                int start = i;
-                while (i < text.Length && IsWordChar(text[i])) i++;
-                string token = text[start..i];
-                var glyphs = _fonts.Shape(token, font);
-                pieces.Add(new AtomicPiece
-                {
-                    Text = token, Run = run, Glyphs = glyphs,
-                    Width = _fonts.MeasureWidth(glyphs, font, drawSize), Link = link, Note = note,
-                });
-                continue;
-            }
-
-            string single = text[i..(i + 1)];
-            var singleGlyphs = _fonts.Shape(single, font);
-            pieces.Add(new AtomicPiece
-            {
-                Text = single, Run = run, Glyphs = singleGlyphs,
-                Width = _fonts.MeasureWidth(singleGlyphs, font, drawSize), Link = link, Note = note,
-            });
-            i++;
         }
     }
 
@@ -999,7 +1019,7 @@ internal sealed partial class LayoutEngine
             TrackLink(piece, x, x + piece.Width);
             if (piece.Note is not null && !_suppressNotes)
                 RegisterNote(piece.Note);
-            FontSource font = GetFont(piece.Run);
+            FontSource? font = piece.Font;
 
             if (piece.Image is not null)
             {
@@ -1034,6 +1054,9 @@ internal sealed partial class LayoutEngine
                 Flush();
                 continue;
             }
+
+            // 未经 AddTextPieces 创建的文本片段（当前无）按首字符脚本补选字体
+            font ??= GetFont(piece.Run, piece.Text.Length > 0 && TextScript.IsEastAsian(piece.Text[0]));
 
             double drawSize = RunDrawSize(piece.Run);
             double pieceBaselineY = baselinePdfY + SuperscriptRaise(piece.Run);

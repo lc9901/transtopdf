@@ -12,6 +12,8 @@ internal sealed class ParseContext
     public Func<string, PdfImageSource?>? ResolveImage { get; init; }
     /// <summary>把 r:id 解析为通过协议白名单校验的外部链接；不合法或缺失返回 null。</summary>
     public Func<string, string?>? ResolveHyperlink { get; init; }
+    /// <summary>主题字体（解析 w:rFonts 的 asciiTheme / eastAsiaTheme 等主题引用）；缺失时为 null。</summary>
+    public ThemeFonts? Theme { get; init; }
 }
 
 internal static partial class DocxParser
@@ -197,7 +199,7 @@ internal static partial class DocxParser
     {
         var props = new RunProperties();
         var rPr = r.Element(W + "rPr");
-        if (rPr is not null) ApplyRunXml(props, rPr);
+        if (rPr is not null) ApplyRunXml(props, rPr, ctx.Theme);
 
         var result = new List<InlineNode>();
         foreach (var child in r.Elements())

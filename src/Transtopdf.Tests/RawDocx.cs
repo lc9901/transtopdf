@@ -29,7 +29,8 @@ internal static class RawDocx
     /// （如分栏 &lt;w:cols w:num="2" w:space="720"/&gt;），用于覆盖默认的 A4 纵向单栏节属性。
     /// </summary>
     public static MemoryStream Build(string bodyXml, string? footnotesXml = null,
-        string? endnotesXml = null, string? settingsXml = null, string? sectionPropsXml = null)
+        string? endnotesXml = null, string? settingsXml = null, string? sectionPropsXml = null,
+        string? stylesXml = null, string? themeXml = null)
     {
         string documentXml =
             "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>" +
@@ -57,6 +58,12 @@ internal static class RawDocx
         if (settingsXml is not null)
             contentTypes.Append("<Override PartName=\"/word/settings.xml\" ContentType=\"" +
                 "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml\"/>");
+        if (stylesXml is not null)
+            contentTypes.Append("<Override PartName=\"/word/styles.xml\" ContentType=\"" +
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml\"/>");
+        if (themeXml is not null)
+            contentTypes.Append("<Override PartName=\"/word/theme/theme1.xml\" ContentType=\"" +
+                "application/vnd.openxmlformats-officedocument.theme+xml\"/>");
         contentTypes.Append("</Types>");
 
         const string rootRels =
@@ -78,6 +85,8 @@ internal static class RawDocx
         if (footnotesXml is not null) AddRel("footnotes.xml", "footnotes");
         if (endnotesXml is not null) AddRel("endnotes.xml", "endnotes");
         if (settingsXml is not null) AddRel("settings.xml", "settings");
+        if (stylesXml is not null) AddRel("styles.xml", "styles");
+        if (themeXml is not null) AddRel("theme/theme1.xml", "theme");
         documentRels.Append("</Relationships>");
 
         var stream = new MemoryStream();
@@ -89,7 +98,10 @@ internal static class RawDocx
             if (footnotesXml is not null) WriteEntry(zip, "word/footnotes.xml", footnotesXml);
             if (endnotesXml is not null) WriteEntry(zip, "word/endnotes.xml", endnotesXml);
             if (settingsXml is not null) WriteEntry(zip, "word/settings.xml", settingsXml);
-            if (footnotesXml is not null || endnotesXml is not null || settingsXml is not null)
+            if (stylesXml is not null) WriteEntry(zip, "word/styles.xml", stylesXml);
+            if (themeXml is not null) WriteEntry(zip, "word/theme/theme1.xml", themeXml);
+            if (footnotesXml is not null || endnotesXml is not null || settingsXml is not null ||
+                stylesXml is not null || themeXml is not null)
                 WriteEntry(zip, "word/_rels/document.xml.rels", documentRels.ToString());
         }
         stream.Position = 0;

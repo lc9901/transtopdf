@@ -16,7 +16,7 @@ internal sealed class PptxLayoutEngine
     private readonly PresentationModel _model;
     private readonly FontResolver _fonts;
     private readonly WarningSink _warnings;
-    private readonly Dictionary<(string Family, bool Bold, bool Italic), FontSource> _fontCache = new();
+    private readonly Dictionary<(string Family, bool Bold, bool Italic, bool EastAsian), FontSource> _fontCache = new();
 
     public PptxLayoutEngine(PresentationModel model, FontResolver fonts, WarningSink warnings)
     {
@@ -752,9 +752,10 @@ internal sealed class PptxLayoutEngine
         string? family = eastAsian
             ? (style.EastAsianFont ?? style.LatinFont)
             : (style.LatinFont ?? style.EastAsianFont);
-        var key = (family ?? string.Empty, style.Bold, style.Italic);
+        var key = (family ?? string.Empty, style.Bold, style.Italic, eastAsian);
         if (_fontCache.TryGetValue(key, out var cached)) return cached;
-        FontSource font = _fonts.Resolve(family, style.Bold, style.Italic);
+        // 目标字体不含中文字形时按 CJK 回退链选字体（含 bold/italic 同字重变体）
+        FontSource font = _fonts.ResolveForScript(family, style.Bold, style.Italic, eastAsian);
         _fontCache[key] = font;
         return font;
     }

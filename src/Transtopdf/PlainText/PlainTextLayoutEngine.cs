@@ -34,7 +34,6 @@ internal sealed class PlainTextLayoutEngine
     private readonly string _fontFamily;
     private readonly double _fontSize;
     private readonly Dictionary<bool, FontSource> _fontByScript = new();
-    private readonly Dictionary<string, bool> _cjkSupport = new(StringComparer.OrdinalIgnoreCase);
 
     public PlainTextLayoutEngine(PlainTextModel model, FontResolver fonts, WarningSink warnings,
         ConversionOptions options)
@@ -261,25 +260,9 @@ internal sealed class PlainTextLayoutEngine
     private FontSource ResolveFont(bool eastAsian)
     {
         if (_fontByScript.TryGetValue(eastAsian, out FontSource? cached)) return cached;
-        FontSource font;
-        if (eastAsian && !string.IsNullOrWhiteSpace(_fontFamily) && !SupportsCjk(_fontFamily))
-            font = _fonts.Resolve("SimHei");
-        else
-            font = _fonts.Resolve(_fontFamily);
+        FontSource font = _fonts.ResolveForScript(_fontFamily, false, false, eastAsian);
         _fontByScript[eastAsian] = font;
         return font;
-    }
-
-    private bool SupportsCjk(string family)
-    {
-        FontSource font = _fonts.Resolve(family);
-        if (!_cjkSupport.TryGetValue(font.Key, out bool ok))
-        {
-            var glyphs = _fonts.Shape("中", font);
-            ok = glyphs.Count > 0 && glyphs[0].GlyphId != 0;
-            _cjkSupport[font.Key] = ok;
-        }
-        return ok;
     }
 
     private static bool IsEastAsian(char c)

@@ -4,7 +4,10 @@ namespace Transtopdf.Docx;
 
 internal sealed class ResolvedRun
 {
-    public string? FontFamily { get; set; }
+    /// <summary>西文字体家族名（ascii/hAnsi）。</summary>
+    public string? AsciiFont { get; set; }
+    /// <summary>东亚字体家族名（eastAsia）。</summary>
+    public string? EastAsiaFont { get; set; }
     public double FontSize { get; set; } = 10.5;
     public bool Bold { get; set; }
     public bool Italic { get; set; }
@@ -16,7 +19,8 @@ internal sealed class ResolvedRun
 
     public ResolvedRun Clone() => new()
     {
-        FontFamily = FontFamily,
+        AsciiFont = AsciiFont,
+        EastAsiaFont = EastAsiaFont,
         FontSize = FontSize,
         Bold = Bold,
         Italic = Italic,
@@ -184,10 +188,11 @@ internal sealed class StyleResolver
 
     private static void MergeRun(ResolvedRun target, RunProperties delta)
     {
-        if (!string.IsNullOrWhiteSpace(delta.FontFamily)) target.FontFamily = delta.FontFamily;
+        if (!string.IsNullOrWhiteSpace(delta.AsciiFont)) target.AsciiFont = delta.AsciiFont;
+        if (!string.IsNullOrWhiteSpace(delta.EastAsiaFont)) target.EastAsiaFont = delta.EastAsiaFont;
         if (delta.FontSize.HasValue && delta.FontSize.Value > 0) target.FontSize = delta.FontSize.Value;
-        if (delta.Bold) target.Bold = true;
-        if (delta.Italic) target.Italic = true;
+        if (delta.BoldSet) target.Bold = delta.Bold;
+        if (delta.ItalicSet) target.Italic = delta.Italic;
         if (delta.Underline) target.Underline = true;
         if (delta.Strike) target.Strike = true;
         if (delta.Superscript) target.Superscript = true;

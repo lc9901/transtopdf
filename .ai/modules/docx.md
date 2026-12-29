@@ -26,7 +26,7 @@
 
 | 类别 | 元素 | 处理要点 |
 |---|---|---|
-| 段落/run | `w:p` / `w:r` / `w:rPr` / `w:pPr` | 样式继承顺序：默认样式 → `basedOn` 链 → 段落样式 → 直接 `pPr` → 字符样式 → 直接 `rPr` |
+| 段落/run | `w:p` / `w:r` / `w:rPr` / `w:pPr` | 样式继承顺序：默认样式 → `basedOn` 链 → 段落样式 → 直接 `pPr` → 字符样式 → 直接 `rPr`。`w:rFonts` 的西文槽（`ascii`/`hAnsi`，及 `asciiTheme`/`hAnsiTheme`）与东亚槽（`eastAsia`/`eastAsiaTheme`）分别保存为 `AsciiFont`/`EastAsiaFont`，主题引用经 `word/theme/theme1.xml` 的 `a:fontScheme` 解析（`a:ea` 为空时按 `script="Hans"` 回退）；布局按 `TextScript.IsEastAsian` 分段用 `FontResolver.ResolveForScript` 取字体。`w:b`/`w:i` 带 `BoldSet`/`ItalicSet`，允许 `w:val="0"` 覆盖样式继承 |
 | 表格 | `w:tbl` | `tblGrid`/`gridCol` 定宽；`gridSpan` 横合并、`vMerge` 纵合并；`tblHeader` 跨页重复表头、`cantSplit` 行不拆页；`tc` 内可递归嵌套段落与表格；未设 `cantSplit` 且非 `trHeight hRule="exact"` 的行超高时按段落行跨页/跨栏拆分续排（1.11 已实现，嵌套表格整体不拆） |
 | 节与页面 | `w:sectPr` | 纸型、方向、页边距、装订线、分栏 `w:cols`（`num`/`space`/`equalWidth`/`sep`/`w:col`，1.7 已实现等宽分栏）、文档网格 `w:docGrid`（`type`/`linePitch`/`charSpace`，1.9 已实现行网格吸附，字符网格未实现）、`pgNumType` 起始页码；`w:titlePg` 首页不同 |
 | 页眉页脚 | `headerReference` / `footerReference` | 页眉页脚内部也走同一套段落/表格/图片渲染管线 |

@@ -68,7 +68,6 @@ internal sealed class MarkdownLayoutEngine
     private readonly string _baseFamily;
     private readonly List<PageBuffer> _pages = new();
     private readonly Dictionary<string, FontSource> _fontCache = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, bool> _cjkSupport = new(StringComparer.OrdinalIgnoreCase);
 
     private double _cursorY;
     private PdfColor _textColor = TextColor;
@@ -946,23 +945,9 @@ internal sealed class MarkdownLayoutEngine
                      (eastAsian ? "C" : string.Empty);
         if (_fontCache.TryGetValue(key, out FontSource? cached)) return cached;
 
-        FontSource font;
-        if (eastAsian && !SupportsCjk(family, bold, italic))
-            font = _fonts.Resolve("SimHei", bold, italic);
-        else
-            font = _fonts.Resolve(family, bold, italic);
+        FontSource font = _fonts.ResolveForScript(family, bold, italic, eastAsian);
         _fontCache[key] = font;
         return font;
-    }
-
-    private bool SupportsCjk(string family, bool bold, bool italic)
-    {
-        FontSource font = _fonts.Resolve(family, bold, italic);
-        if (_cjkSupport.TryGetValue(font.Key, out bool ok)) return ok;
-        IReadOnlyList<ShapedGlyph> glyphs = _fonts.Shape("中", font);
-        ok = glyphs.Count > 0 && glyphs[0].GlyphId != 0;
-        _cjkSupport[font.Key] = ok;
-        return ok;
     }
 
     private static bool IsCjkPiece(Piece piece)
