@@ -44,6 +44,7 @@ public static class DocxConverter
         return PdfWriter.Write(pages, new PdfWriterOptions
         {
             CreationTime = DateTimeOffset.UtcNow,
+            Outlines = layout.Outlines,
         });
     }
 }

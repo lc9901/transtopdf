@@ -664,6 +664,13 @@ internal static partial class DocxParser
         if (pPr.Element(W + "keepNext") is not null) target.KeepNext = true;
         if (pPr.Element(W + "keepLines") is not null) target.KeepLines = true;
         if (pPr.Element(W + "pageBreakBefore") is not null) target.PageBreakBefore = true;
+        if (pPr.Element(W + "outlineLvl") is { } outlineLvl &&
+            int.TryParse(Attr(outlineLvl, "val"), NumberStyles.Integer, Inv, out int outlineLevel) &&
+            outlineLevel >= 0 && outlineLevel <= 9)
+        {
+            // OOXML 约定 9 为「正文级」，用于显式取消样式继承的标题大纲级别
+            target.OutlineLevel = outlineLevel == 9 ? -1 : outlineLevel;
+        }
         if (pPr.Element(W + "snapToGrid") is { } snapToGrid)
         {
             string? val = Attr(snapToGrid, "val");

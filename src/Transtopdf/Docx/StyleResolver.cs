@@ -43,6 +43,8 @@ internal sealed class ResolvedParagraph
     public double LineSpacing { get; set; } = 1.0;
     public bool LineSpacingExact { get; set; }
     public bool LineSpacingAtLeast { get; set; }
+    /// <summary>大纲层级（0..8）；-1 表示正文，不进入 PDF 大纲。</summary>
+    public int OutlineLevel { get; set; } = -1;
     public bool KeepNext { get; set; }
     public bool KeepLines { get; set; }
     public bool PageBreakBefore { get; set; }
@@ -75,6 +77,7 @@ internal sealed class StyleResolver
             LineSpacing = _styles.DefaultParagraph.LineSpacing,
             LineSpacingExact = _styles.DefaultParagraph.LineSpacingExact,
             LineSpacingAtLeast = _styles.DefaultParagraph.LineSpacingAtLeast,
+            OutlineLevel = _styles.DefaultParagraph.OutlineLevel ?? -1,
             KeepNext = _styles.DefaultParagraph.KeepNext,
             KeepLines = _styles.DefaultParagraph.KeepLines,
             PageBreakBefore = _styles.DefaultParagraph.PageBreakBefore,
@@ -104,6 +107,7 @@ internal sealed class StyleResolver
             LineSpacing = p.LineSpacing > 0 ? p.LineSpacing : 1.0,
             LineSpacingExact = p.LineSpacingExact,
             LineSpacingAtLeast = p.LineSpacingAtLeast,
+            OutlineLevel = p.OutlineLevel ?? -1,
             KeepNext = p.KeepNext,
             KeepLines = p.KeepLines,
             PageBreakBefore = p.PageBreakBefore,
@@ -178,6 +182,7 @@ internal sealed class StyleResolver
             target.LineSpacingExact = delta.LineSpacingExact;
             target.LineSpacingAtLeast = delta.LineSpacingAtLeast;
         }
+        if (delta.OutlineLevel.HasValue) target.OutlineLevel = delta.OutlineLevel.Value;
         if (delta.KeepNext) target.KeepNext = true;
         if (delta.KeepLines) target.KeepLines = true;
         if (delta.PageBreakBefore) target.PageBreakBefore = true;

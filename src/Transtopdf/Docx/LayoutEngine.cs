@@ -33,6 +33,8 @@ internal sealed partial class LayoutEngine
     /// </summary>
     private readonly Dictionary<string, int> _bookmarkPageNumbers = new(StringComparer.Ordinal);
     private List<List<PdfLinkAnnotation>> _pageAnnotations = new();
+    /// <summary>正文标题段落对应的 PDF 大纲条目（按文档顺序，第二遍布局结果为准）。</summary>
+    private readonly List<PdfOutlineItem> _outlines = new();
 
     // 脚注/尾注：编号由文档序预扫描一次分配给每个引用节点实例；
     // _suppressNotes 用于页眉页脚与注内容渲染时不响应正文脚注引用；
@@ -79,6 +81,9 @@ internal sealed partial class LayoutEngine
 
     public IReadOnlyList<string> Warnings => _warnings;
 
+    /// <summary>PDF 书签（大纲）条目；由 w:outlineLvl 与标题样式继承确定。</summary>
+    public IReadOnlyList<PdfOutlineItem> Outlines => _outlines;
+
     public IReadOnlyList<PdfPage> Layout()
     {
         AssignNoteNumbers();
@@ -105,6 +110,7 @@ internal sealed partial class LayoutEngine
         _pageSectionIndex = new List<int>();
         _pageNumbers = new List<int>();
         _bookmarks.Clear();
+        _outlines.Clear();
         _pageAnnotations = new List<List<PdfLinkAnnotation>>();
         _currentPageIndex = 0;
         _fontCache.Clear();
@@ -902,6 +908,20 @@ internal sealed partial class LayoutEngine
         double avail = Math.Max(20, contentWidth - leftIndent - resolved.RightIndent);
 
         var pieces = ExpandInlines(paragraph.Inlines, resolved, prefix);
+        // 标题大纲：仅正文主流程（排除页眉页脚、文本框、脚注尾注与表格内段落）带大纲级别的段落进入 PDF /Outlines
+        string? outlineTitle = null;
+        if (resolved.OutlineLevel >= 0 && allowPageBreak && !_suppressNotes && !_renderingNotes)
+        {
+            var titleText = new StringBuilder();
+            foreach (var piece in pieces)
+            {
+                if (piece.IsTab || piece.Bookmark is not null || piece.IsFloatingObject ||
+                    piece.IsLineBreak || piece.IsPageBreak || piece.IsColumnBreak) continue;
+                titleText.Append(piece.Text);
+            }
+            string trimmedTitle = titleText.ToString().Trim();
+            if (trimmedTitle.Length > 0) outlineTitle = trimmedTitle;
+        }
         double maxImageHeight = Math.Max(40, section.PageHeight - section.MarginTop - section.MarginBottom);
         // 行网格吸附仅作用于正文主流程：表格单元格、文本框、页眉页脚与注区内部不吸附
         bool gridActive = DocGridActive(resolved, section, allowPageBreak);
@@ -1012,6 +1032,15 @@ internal sealed partial class LayoutEngine
             };
             if (lineIndex == 0 && !string.IsNullOrEmpty(prefix))
                 alignmentOffset = 0;
+
+            if (lineIndex == 0 && outlineTitle is not null)
+            {
+                // 落点与书签一致：取标题首行顶部（PDF 左下角坐标系）作为 /XYZ 目标
+                _outlines.Add(new PdfOutlineItem(
+                    outlineTitle,
+                    new PdfDestination(_currentPageIndex, lineX + alignmentOffset, CurrentPage.Height - topY),
+                    resolved.OutlineLevel));
+            }
 
             DrawLine(line, lineX + alignmentOffset, topY, lineHeight, section);
             topY += lineHeight;

@@ -24,6 +24,8 @@ internal sealed class ParagraphProperties
     public double LineSpacing { get; set; } = 1.0;
     public bool LineSpacingExact { get; set; }
     public bool LineSpacingAtLeast { get; set; }
+    /// <summary>w:outlineLvl（0..8 为大纲层级，9 表示正文）；null 表示未声明，可继承样式层级。</summary>
+    public int? OutlineLevel { get; set; }
     public bool KeepNext { get; set; }
     public bool KeepLines { get; set; }
     public bool PageBreakBefore { get; set; }

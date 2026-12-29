@@ -227,6 +227,15 @@ public sealed record DrawImageCommand(
 public sealed record PdfDestination(int PageIndex, double X, double Y);
 
 /// <summary>
+/// PDF 大纲（书签）条目：Level 从 0 起表示层级，Destination 为目标页索引与 PDF 坐标。
+/// 同层条目按加入顺序排列，写入器据此构造 /Outlines 父子与兄弟链。
+/// </summary>
+public sealed record PdfOutlineItem(
+    string Title,
+    PdfDestination Destination,
+    int Level = 0);
+
+/// <summary>
 /// 链接注释：矩形以 PDF point 表示（原点左下），<see cref="Uri"/> 与 <see cref="Destination"/> 二选一。
 /// </summary>
 public sealed record PdfLinkAnnotation(

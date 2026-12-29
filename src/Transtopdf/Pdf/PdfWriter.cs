@@ -12,6 +12,8 @@ internal sealed class PdfWriterOptions
     public string? Author { get; set; }
     public DateTimeOffset? CreationTime { get; set; }
     public CompressionLevel CompressionLevel { get; set; } = CompressionLevel.Optimal;
+    /// <summary>PDF 书签（大纲）条目；为空时不写 /Outlines。</summary>
+    public IReadOnlyList<PdfOutlineItem>? Outlines { get; set; }
 }
 
 /// <summary>
@@ -179,7 +181,14 @@ internal sealed class PdfWriter
             _objects[pageIds[p] - 1] = Encoding.Latin1.GetBytes(pageDict.ToString());
         }
 
-        _objects[0] = Encoding.Latin1.GetBytes("<< /Type /Catalog /Pages 2 0 R >>");
+        int? outlinesId = _options.Outlines is { Count: > 0 } outlines
+            ? WriteOutlines(outlines, pageIds)
+            : null;
+        var catalog = new StringBuilder("<< /Type /Catalog /Pages 2 0 R");
+        if (outlinesId.HasValue)
+            catalog.Append(" /Outlines ").Append(outlinesId.Value).Append(" 0 R /PageMode /UseOutlines");
+        catalog.Append(" >>");
+        _objects[0] = Encoding.Latin1.GetBytes(catalog.ToString());
         var kids = new StringBuilder();
         foreach (int id in pageIds)
             kids.Append(id).Append(" 0 R ");
@@ -609,6 +618,103 @@ internal sealed class PdfWriter
             "<< /Type /Annot /Subtype /Link /Rect [{0} {1} {2} {3}] /Border [0 0 0] {4} >>",
             Fmt(annotation.Left), Fmt(annotation.Bottom), Fmt(annotation.Right), Fmt(annotation.Top), action);
         return AddObject(Encoding.Latin1.GetBytes(dict));
+    }
+
+    /// <summary>
+    /// 写入 PDF 大纲树（ISO 32000-1 §12.3.3）：按 Level 构造父子与兄弟链，
+    /// /Count 为该节点下所有可见后代数量（全部展开），/Dest 复用页面对象的 /XYZ 显式目标。
+    /// </summary>
+    private int WriteOutlines(IReadOnlyList<PdfOutlineItem> items, IReadOnlyList<int> pageIds)
+    {
+        int rootId = AddObject(Array.Empty<byte>());
+        int count = items.Count;
+        int[] ids = new int[count];
+        int[] parents = new int[count];
+        var children = new List<int>?[count];
+        var rootChildren = new List<int>();
+        var stack = new List<(int Level, int Index)>();
+
+        for (int i = 0; i < count; i++)
+        {
+            PdfOutlineItem item = items[i];
+            if (string.IsNullOrWhiteSpace(item.Title))
+                throw new ConversionException("PDF 大纲标题不能为空。");
+            if (item.Destination.PageIndex < 0 || item.Destination.PageIndex >= pageIds.Count)
+                throw new ConversionException("PDF 大纲目标页超出范围。");
+
+            int level = Math.Max(0, item.Level);
+            if (stack.Count > 0) level = Math.Min(level, stack[^1].Level + 1);
+            while (stack.Count > 0 && stack[^1].Level >= level) stack.RemoveAt(stack.Count - 1);
+            int parentIndex = stack.Count > 0 ? stack[^1].Index : -1;
+
+            ids[i] = AddObject(Array.Empty<byte>());
+            parents[i] = parentIndex;
+            if (parentIndex < 0) rootChildren.Add(i);
+            else (children[parentIndex] ??= new List<int>()).Add(i);
+            stack.Add((level, i));
+        }
+
+        var descendantCounts = new int[count];
+        for (int i = count - 1; i >= 0; i--)
+        {
+            if (children[i] is null) continue;
+            int total = 0;
+            foreach (int child in children[i]!)
+                total += 1 + descendantCounts[child];
+            descendantCounts[i] = total;
+        }
+
+        for (int i = 0; i < count; i++)
+        {
+            PdfOutlineItem item = items[i];
+            var sb = new StringBuilder("<< /Title ");
+            sb.Append(EncodePdfTextString(item.Title));
+            sb.Append(" /Parent ").Append(parents[i] < 0 ? rootId : ids[parents[i]]).Append(" 0 R");
+            List<int> siblings = parents[i] < 0 ? rootChildren : children[parents[i]]!;
+            int pos = siblings.IndexOf(i);
+            if (pos > 0) sb.Append(" /Prev ").Append(ids[siblings[pos - 1]]).Append(" 0 R");
+            if (pos + 1 < siblings.Count) sb.Append(" /Next ").Append(ids[siblings[pos + 1]]).Append(" 0 R");
+            if (children[i] is { Count: > 0 } kids)
+                sb.Append(" /First ").Append(ids[kids[0]]).Append(" 0 R /Last ")
+                    .Append(ids[kids[^1]]).Append(" 0 R");
+            sb.Append(" /Count ").Append(descendantCounts[i].ToString(Inv));
+            sb.Append(" /Dest [").Append(pageIds[item.Destination.PageIndex]).Append(" 0 R /XYZ ")
+                .Append(Fmt(item.Destination.X)).Append(' ').Append(Fmt(item.Destination.Y)).Append(" 0] >>");
+            _objects[ids[i] - 1] = Encoding.Latin1.GetBytes(sb.ToString());
+        }
+
+        var root = new StringBuilder("<< /Type /Outlines");
+        if (rootChildren.Count > 0)
+            root.Append(" /First ").Append(ids[rootChildren[0]]).Append(" 0 R /Last ")
+                .Append(ids[rootChildren[^1]]).Append(" 0 R");
+        root.Append(" /Count ").Append(count.ToString(Inv)).Append(" >>");
+        _objects[rootId - 1] = Encoding.Latin1.GetBytes(root.ToString());
+        return rootId;
+    }
+
+    /// <summary>PDF 大纲标题编码：ASCII 用字面串，含中文等非 ASCII 用 UTF-16BE + BOM 十六进制串。</summary>
+    private static string EncodePdfTextString(string value)
+    {
+        bool asciiOnly = true;
+        foreach (char c in value)
+        {
+            if (c < 32 || c > 126) { asciiOnly = false; break; }
+        }
+        if (asciiOnly)
+        {
+            var literal = new StringBuilder("(");
+            foreach (char c in value)
+            {
+                if (c == '\\' || c == '(' || c == ')') literal.Append('\\');
+                literal.Append(c);
+            }
+            return literal.Append(')').ToString();
+        }
+        // ISO 32000-1 §7.9.2.2：UTF-16BE 文本串以 FEFF BOM 前缀标识字节序
+        byte[] bytes = Encoding.BigEndianUnicode.GetBytes(value);
+        var hex = new StringBuilder("<FEFF");
+        foreach (byte b in bytes) hex.Append(b.ToString("X2", Inv));
+        return hex.Append('>').ToString();
     }
 
     /// <summary>URI 可打印 ASCII 原样输出（转义括号与反斜杠），非 ASCII 字节按 %XX 百分号编码。</summary>
