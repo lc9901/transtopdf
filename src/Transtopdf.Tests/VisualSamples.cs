@@ -708,13 +708,13 @@ internal static class VisualSamples
         // 顶部深蓝标题栏（垂直居中标题）
         shapes.Append(Rect(2, 0, 0, 720, 84, Solid("1F4E79"),
             $"<p:txBody><a:bodyPr anchor=\"ctr\" lIns=\"{Emu(32)}\" rIns=\"{Emu(32)}\"/><a:lstStyle/>" +
-            Para(Run("PPTX 视觉基线样本 P1 · 中文标题与文本框", " sz=\"2800\" b=\"1\"", Solid("FFFFFF") + ea + latin)) +
+            Para(Run("PPTX 视觉基线样本 P1 · 中文标题与文本框", " sz=\"2800\" b=\"1\"", Solid("FFFFFF") + latin + ea)) +
             "</p:txBody>"));
 
         // 副标题
         shapes.Append(Rect(3, 32, 96, 656, 32, "",
             "<p:txBody><a:bodyPr lIns=\"0\" rIns=\"0\" tIns=\"0\" bIns=\"0\"/><a:lstStyle/>" +
-            Para(Run("阶段 2.1：sldSz 页面尺寸、形状与文本框、PNG 图片、纯色背景", " sz=\"1400\"", Solid("595959") + ea + latin)) +
+            Para(Run("阶段 2.1：sldSz 页面尺寸、形状与文本框、PNG 图片、纯色背景", " sz=\"1400\"", Solid("595959") + latin + ea)) +
             "</p:txBody>"));
 
         // 左侧白色面板（填充 + 描边）
@@ -723,17 +723,17 @@ internal static class VisualSamples
         // 面板内多段文本：标题、自动换行正文、中英混排样式、居中行
         shapes.Append(Rect(5, 48, 152, 368, 208, "",
             $"<p:txBody><a:bodyPr lIns=\"{Emu(4)}\" rIns=\"{Emu(4)}\" tIns=\"{Emu(2)}\" bIns=\"{Emu(2)}\"/><a:lstStyle/>" +
-            Para(Run("一、基础形状与文本排版", " sz=\"1800\" b=\"1\"", Solid("1F4E79") + ea + latin),
+            Para(Run("一、基础形状与文本排版", " sz=\"1800\" b=\"1\"", Solid("1F4E79") + latin + ea),
                 "<a:spcAft><a:spcPts val=\"600\"/></a:spcAft>") +
             Para(Run("本样本由 RawPptx 拼装最小 PPTX 包，验证矩形填充与描边、文本框内边距、多段排版、中文自动换行与中英文混排字体选择；文本超出形状时按顶端对齐向下溢出。",
-                    " sz=\"1400\"", Solid("333333") + ea + latin),
+                    " sz=\"1400\"", Solid("333333") + latin + ea),
                 "<a:lnSpc><a:spcPct val=\"120000\"/></a:lnSpc><a:spcAft><a:spcPts val=\"600\"/></a:spcAft>") +
-            Para(Run("混排样式：", " sz=\"1400\"", Solid("333333") + ea + latin) +
+            Para(Run("混排样式：", " sz=\"1400\"", Solid("333333") + latin + ea) +
                  Run("Bold English", " sz=\"1400\" b=\"1\"", Solid("C00000") + latin) +
                  Run("、", " sz=\"1400\"", Solid("333333") + ea) +
                  Run("下划线 Underline", " sz=\"1400\" u=\"sng\"", Solid("1F4E79") + latin + ea),
                 "<a:spcAft><a:spcPts val=\"400\"/></a:spcAft>") +
-            Para(Run("居中对齐的结束行：样本 P1", " sz=\"1400\" i=\"1\"", Solid("595959") + ea + latin), algn: "ctr") +
+            Para(Run("居中对齐的结束行：样本 P1", " sz=\"1400\" i=\"1\"", Solid("595959") + latin + ea), algn: "ctr") +
             "</p:txBody>"));
 
         // 右侧渐变 PNG 图片与说明
@@ -757,7 +757,7 @@ internal static class VisualSamples
                       "</p:pic>");
         shapes.Append(Rect(7, 456, 280, 224, 24, "",
             $"<p:txBody><a:bodyPr lIns=\"0\" rIns=\"0\" tIns=\"0\" bIns=\"0\"/><a:lstStyle/>" +
-            Para(Run("内嵌 PNG 图片（渐变）与图注", " sz=\"1200\"", Solid("595959") + ea + latin), algn: "ctr") +
+            Para(Run("内嵌 PNG 图片（渐变）与图注", " sz=\"1200\"", Solid("595959") + latin + ea), algn: "ctr") +
             "</p:txBody>"));
 
         // 水平连接符
@@ -768,13 +768,14 @@ internal static class VisualSamples
         // 底部底对齐文本框：左/中/右对齐三行
         shapes.Append(Rect(9, 32, 410, 656, 92, "",
             "<p:txBody><a:bodyPr anchor=\"b\" lIns=\"0\" rIns=\"0\" tIns=\"0\" bIns=\"0\"/><a:lstStyle/>" +
-            Para(Run("左对齐：PPTX → PDF，每张幻灯片一页，页面尺寸由 p:sldSz 决定。", " sz=\"1300\"", Solid("262626") + ea + latin)) +
-            Para(Run("居中对齐：矩形填充与描边、连接符、图片裁剪按 2.3 扩展。", " sz=\"1300\"", Solid("262626") + ea + latin), algn: "ctr") +
-            Para(Run("右对齐：P1 · 阶段 2.1 视觉回归基线", " sz=\"1300\"", Solid("262626") + ea + latin), algn: "r") +
+            Para(Run("左对齐：PPTX → PDF，每张幻灯片一页，页面尺寸由 p:sldSz 决定。", " sz=\"1300\"", Solid("262626") + latin + ea)) +
+            Para(Run("居中对齐：矩形填充与描边、连接符、图片裁剪按 2.3 扩展。", " sz=\"1300\"", Solid("262626") + latin + ea), algn: "ctr") +
+            Para(Run("右对齐：P1 · 阶段 2.1 视觉回归基线", " sz=\"1300\"", Solid("262626") + latin + ea), algn: "r") +
             "</p:txBody>"));
 
         string bg = $"<p:bg><p:bgPr>{Solid("F7F3E8")}</p:bgPr></p:bg>";
-        return RawPptx.Build(shapes.ToString(), 720, 540, png, bg);
+        return RawPptx.Build(shapes.ToString(), 720, 540, png, bg,
+            new RawPackageOptions(ThemeXml: RawPptx.OfficeThemeXml));
     }
 
     /// <summary>
@@ -805,18 +806,37 @@ internal static class VisualSamples
             "<a:hlink><a:srgbClr val=\"0563C1\"/></a:hlink><a:folHlink><a:srgbClr val=\"954F72\"/></a:folHlink>" +
             "</a:clrScheme>" +
             "<a:fontScheme name=\"P2\">" +
-            "<a:majorFont><a:latin typeface=\"Arial\"/><a:ea typeface=\"SimHei\"/><a:font script=\"Hans\" typeface=\"SimHei\"/></a:majorFont>" +
-            "<a:minorFont><a:latin typeface=\"Arial\"/><a:ea typeface=\"SimHei\"/><a:font script=\"Hans\" typeface=\"SimHei\"/></a:minorFont>" +
+            "<a:majorFont><a:latin typeface=\"Arial\"/><a:ea typeface=\"SimHei\"/><a:cs typeface=\"\"/><a:font script=\"Hans\" typeface=\"SimHei\"/></a:majorFont>" +
+            "<a:minorFont><a:latin typeface=\"Arial\"/><a:ea typeface=\"SimHei\"/><a:cs typeface=\"\"/><a:font script=\"Hans\" typeface=\"SimHei\"/></a:minorFont>" +
             "</a:fontScheme>" +
             "<a:fmtScheme name=\"P2\">" +
-            "<a:fillStyleLst><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:fillStyleLst>" +
-            "<a:lnStyleLst><a:ln w=\"9525\"><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:ln></a:lnStyleLst>" +
-            "<a:bgFillStyleLst><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:bgFillStyleLst>" +
+            "<a:fillStyleLst>" +
+            "<a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill>" +
+            "<a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill>" +
+            "<a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill>" +
+            "</a:fillStyleLst>" +
+            "<a:lnStyleLst>" +
+            "<a:ln w=\"9525\"><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:ln>" +
+            "<a:ln w=\"25400\"><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:ln>" +
+            "<a:ln w=\"38100\"><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:ln>" +
+            "</a:lnStyleLst>" +
+            "<a:effectStyleLst>" +
+            "<a:effectStyle><a:effectLst/></a:effectStyle>" +
+            "<a:effectStyle><a:effectLst/></a:effectStyle>" +
+            "<a:effectStyle><a:effectLst/></a:effectStyle>" +
+            "</a:effectStyleLst>" +
+            "<a:bgFillStyleLst>" +
+            "<a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill>" +
+            "<a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill>" +
+            "<a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill>" +
+            "</a:bgFillStyleLst>" +
             "</a:fmtScheme>";
 
         string master =
             "<p:cSld><p:bg><p:bgPr>" + Scheme("bg1") + "</p:bgPr></p:bg>" +
-            "<p:spTree><p:nvGrpSpPr/><p:grpSpPr/></p:spTree></p:cSld>" +
+            "<p:spTree><p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>" +
+            "<p:grpSpPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/>" +
+            "<a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"0\" cy=\"0\"/></a:xfrm></p:grpSpPr></p:spTree></p:cSld>" +
             "<p:clrMap bg1=\"lt1\" tx1=\"dk1\" bg2=\"lt2\" tx2=\"dk2\" accent1=\"accent1\" accent2=\"accent2\" " +
             "accent3=\"accent3\" accent4=\"accent4\" accent5=\"accent5\" accent6=\"accent6\" hlink=\"hlink\" folHlink=\"folHlink\"/>" +
             "<p:sldLayoutIdLst><p:sldLayoutId id=\"2147483649\" r:id=\"rId1\"/></p:sldLayoutIdLst>" +
@@ -837,19 +857,24 @@ internal static class VisualSamples
             "</p:txStyles>";
 
         string layout =
-            "<p:cSld><p:spTree><p:nvGrpSpPr/><p:grpSpPr/>" +
+            "<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>" +
+            "<p:grpSpPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/>" +
+            "<a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"0\" cy=\"0\"/></a:xfrm></p:grpSpPr>" +
             "<p:sp><p:nvSpPr><p:cNvPr id=\"2\" name=\"Title Placeholder\"/><p:cNvSpPr/><p:nvPr><p:ph type=\"title\" idx=\"0\"/></p:nvPr></p:nvSpPr>" +
             "<p:spPr>" + Xfrm(40, 28, 640, 62) + "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr>" +
-            "<p:txBody><a:bodyPr anchor=\"ctr\" lIns=\"0\" rIns=\"0\" tIns=\"0\" bIns=\"0\"/><a:lstStyle/></p:txBody></p:sp>" +
+            "<p:txBody><a:bodyPr anchor=\"ctr\" lIns=\"0\" rIns=\"0\" tIns=\"0\" bIns=\"0\"/><a:lstStyle/><a:p/></p:txBody></p:sp>" +
             "<p:sp><p:nvSpPr><p:cNvPr id=\"3\" name=\"Body Placeholder\"/><p:cNvSpPr/><p:nvPr><p:ph type=\"body\" idx=\"1\"/></p:nvPr></p:nvSpPr>" +
             "<p:spPr>" + Xfrm(40, 102, 440, 320) + "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr>" +
-            "<p:txBody><a:bodyPr lIns=\"0\" rIns=\"0\" tIns=\"0\" bIns=\"0\"/><a:lstStyle/></p:txBody></p:sp>" +
-            "</p:spTree></p:cSld>";
+            "<p:txBody><a:bodyPr lIns=\"0\" rIns=\"0\" tIns=\"0\" bIns=\"0\"/><a:lstStyle/><a:p/></p:txBody></p:sp>" +
+            "</p:spTree></p:cSld>" +
+            "<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>";
 
         var shapes = new StringBuilder();
-        // 标题占位符：无 xfrm/bodyPr/rPr，完全继承版式与母版标题样式
+        // 标题占位符：无 xfrm/rPr，几何与文本样式继承版式与母版标题样式（bodyPr 显式与版式一致）
         shapes.Append("<p:sp><p:nvSpPr><p:cNvPr id=\"2\" name=\"Title 1\"/><p:cNvSpPr/><p:nvPr><p:ph type=\"title\"/></p:nvPr></p:nvSpPr>" +
-                      "<p:txBody><a:p>" + Run("主题与版式继承 · P2") + "</a:p></p:txBody></p:sp>");
+                      "<p:spPr/>" +
+                      "<p:txBody><a:bodyPr anchor=\"ctr\" lIns=\"0\" rIns=\"0\" tIns=\"0\" bIns=\"0\"/><a:lstStyle/>" +
+                      "<a:p>" + Run("主题与版式继承 · P2") + "</a:p></p:txBody></p:sp>");
 
         // 正文占位符：项目符号/二级缩进/颜色/字体均来自母版 bodyStyle
         string bodyParagraphs =
@@ -860,7 +885,8 @@ internal static class VisualSamples
             Para(Run("Slide → Layout → Master → Theme 逐级覆盖。", " sz=\"1400\""), "", "", " lvl=\"1\"") +
             Para(Run("标准链接：https://example.com", " u=\"sng\"", Scheme("hlink") + "<a:hlinkClick r:id=\"rId10\"/>"));
         shapes.Append("<p:sp><p:nvSpPr><p:cNvPr id=\"3\" name=\"Content Placeholder 2\"/><p:cNvSpPr/><p:nvPr><p:ph type=\"body\" idx=\"1\"/></p:nvPr></p:nvSpPr>" +
-                      $"<p:txBody>{bodyParagraphs}</p:txBody></p:sp>");
+                      "<p:spPr/>" +
+                      $"<p:txBody><a:bodyPr lIns=\"0\" rIns=\"0\" tIns=\"0\" bIns=\"0\"/><a:lstStyle/>{bodyParagraphs}</p:txBody></p:sp>");
 
         // 右侧主题着色卡片：p:style fillRef + normAutofit 缩放
         shapes.Append("<p:sp><p:nvSpPr><p:cNvPr id=\"4\" name=\"Theme Card\"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>" +
@@ -936,17 +962,24 @@ internal static class VisualSamples
                       $"<a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"{Emu(320)}\" cy=\"{Emu(26)}\"/>" +
                       "</a:xfrm></p:grpSpPr>" + child1 + child2 + "</p:grpSp>");
 
-        string Cell(string text, string tcPr = "", string attrs = "", string algn = "", string sz = "1400", bool bold = false)
-            => $"<a:tc{attrs}>{tcPr}<a:txBody><a:bodyPr lIns=\"45720\" rIns=\"45720\" tIns=\"22860\" bIns=\"22860\"/><a:lstStyle/>" +
-               Para(Run(text, $" sz=\"{sz}\"{(bold ? " b=\"1\"" : "")}", Fonts()), algn) + "</a:txBody></a:tc>";
+        // a:tblPr 只承载表格级属性；单元格边框位于各 a:tcPr 的 lnL/lnR/lnT/lnB（schema 顺序：边框 → 填充）
+        const string CellBorders =
+            "<a:lnL w=\"12700\"><a:solidFill><a:srgbClr val=\"8EA9DB\"/></a:solidFill></a:lnL>" +
+            "<a:lnR w=\"12700\"><a:solidFill><a:srgbClr val=\"8EA9DB\"/></a:solidFill></a:lnR>" +
+            "<a:lnT w=\"12700\"><a:solidFill><a:srgbClr val=\"8EA9DB\"/></a:solidFill></a:lnT>" +
+            "<a:lnB w=\"12700\"><a:solidFill><a:srgbClr val=\"8EA9DB\"/></a:solidFill></a:lnB>";
+        static string TcPr(string fill = "") => "<a:tcPr>" + CellBorders + fill + "</a:tcPr>";
+        string Cell(string text, string fill = "", string attrs = "", string algn = "", string sz = "1400", bool bold = false)
+            => $"<a:tc{attrs}><a:txBody><a:bodyPr lIns=\"45720\" rIns=\"45720\" tIns=\"22860\" bIns=\"22860\"/><a:lstStyle/>" +
+               Para(Run(text, $" sz=\"{sz}\"{(bold ? " b=\"1\"" : "")}", Fonts()), algn) + "</a:txBody>" + TcPr(fill) + "</a:tc>";
 
         string cols = $"<a:gridCol w=\"{Emu(140)}\"/><a:gridCol w=\"{Emu(160)}\"/>" +
                       $"<a:gridCol w=\"{Emu(140)}\"/><a:gridCol w=\"{Emu(200)}\"/>";
         string HeaderCell(string text)
-            => $"<a:tc><a:tcPr>{Solid("1F4E79")}</a:tcPr><a:txBody>" +
+            => "<a:tc><a:txBody>" +
                "<a:bodyPr lIns=\"45720\" rIns=\"45720\" tIns=\"22860\" bIns=\"22860\"/><a:lstStyle/>" +
                Para(Run(text, " sz=\"1400\" b=\"1\"", Solid("FFFFFF") + Fonts())) +
-               "</a:txBody></a:tc>";
+               "</a:txBody>" + TcPr(Solid("1F4E79")) + "</a:tc>";
         string header = $"<a:tr h=\"{Emu(36)}\">" +
                         HeaderCell("区域") + HeaderCell("产品线") + HeaderCell("营收（万元）") + HeaderCell("备注与说明") +
                         "</a:tr>";
@@ -961,20 +994,17 @@ internal static class VisualSamples
             "</a:tr>";
         string r3 =
             $"<a:tr h=\"{Emu(36)}\">" +
-            Cell("合计（跨区域汇总）", "<a:tcPr>" + Solid("E9EFF7") + "</a:tcPr>", " gridSpan=\"2\"", bold: true) +
-            "<a:tc hMerge=\"1\"/>" +
-            Cell("2,240", "<a:tcPr>" + Solid("E9EFF7") + "</a:tcPr>", algn: "r", bold: true) +
-            Cell("合并单元格示例", "<a:tcPr>" + Solid("E9EFF7") + "</a:tcPr>", sz: "1300") +
+            Cell("合计（跨区域汇总）", Solid("E9EFF7"), " gridSpan=\"2\"", bold: true) +
+            "<a:tc hMerge=\"1\" gridSpan=\"1\"/>" +
+            Cell("2,240", Solid("E9EFF7"), algn: "r", bold: true) +
+            Cell("合并单元格示例", Solid("E9EFF7"), sz: "1300") +
             "</a:tr>";
 
         shapes.Append("<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id=\"6\" name=\"Quarter Table\"/>" +
                       "<p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>" +
                       $"<p:xfrm><a:off x=\"{Emu(40)}\" y=\"{Emu(148)}\"/><a:ext cx=\"{Emu(640)}\" cy=\"{Emu(240)}\"/></p:xfrm>" +
                       "<a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/table\">" +
-                      "<a:tbl><a:tblPr>" +
-                      $"<a:lnL w=\"{Emu(1)}\">{Solid("8EA9DB")}</a:lnL><a:lnR w=\"{Emu(1)}\">{Solid("8EA9DB")}</a:lnR>" +
-                      $"<a:lnT w=\"{Emu(1)}\">{Solid("8EA9DB")}</a:lnT><a:lnB w=\"{Emu(1)}\">{Solid("8EA9DB")}</a:lnB>" +
-                      "</a:tblPr>" +
+                      "<a:tbl><a:tblPr firstRow=\"1\" bandRow=\"1\"/>" +
                       $"<a:tblGrid>{cols}</a:tblGrid>{header}{r1}{r2}{r3}</a:tbl>" +
                       "</a:graphicData></a:graphic></p:graphicFrame>");
 
@@ -982,7 +1012,8 @@ internal static class VisualSamples
             Para(Run("P3 · 阶段 2.3a 表格（列宽 / 自动增高 / 合并单元格）与组合坐标变换", " sz=\"1200\"", Solid("595959") + Fonts()))));
 
         string bg = $"<p:bg><p:bgPr>{Solid("FFFFFF")}</p:bgPr></p:bg>";
-        return RawPptx.Build(shapes.ToString(), 720, 540, backgroundXml: bg);
+        return RawPptx.Build(shapes.ToString(), 720, 540, backgroundXml: bg,
+            options: new RawPackageOptions(ThemeXml: RawPptx.OfficeThemeXml));
     }
 
     /// <summary>X1：阶段 3.1 XLSX 网格与样式样本——列宽/行高、标题合并、表头填充与边框、
