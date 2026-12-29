@@ -11,11 +11,11 @@
 | 阶段 4：TXT → PDF | **已完成（D18）** | 4.x 一轮落地：`Transtopdf.PlainText` + `TxtConverter`，编码探测（BOM/UTF-16 启发/严格 UTF-8/GB18030/Latin-1）、换行与换页符、控制字符清理、A4 固定版式（1 英寸边距/10.5pt/1.5 倍行距/4 空格制表位）、中英字体回退、按词/按字/超长 token 强拆折行、自动分页；T1 三页视觉基线，188/188 测试通过 |
 | 阶段 5：图片（JPEG/PNG）→ PDF | **已完成（D19）** | `Transtopdf.Image` + `ImageConverter`：一张一页、按方向取 A4 纵向/横向、等比缩放居中、多张图片合并为一本 PDF、JPEG/PNG 透传、非 JPEG/PNG 按 `ImageFallbackPolicy`、500 页/100 MB 上限；I1 两页视觉基线，216/216 测试通过 |
 | 阶段 6：Markdown → PDF | **已完成（D20）** | `Transtopdf.Markdown` + `MarkdownConverter`：GFM 子集（标题/段落/强调/行内代码/链接/自动链接/围栏代码块/列表与任务列表/引用/管道表格/分隔线/独占图片）、A4 版式与中英字体分段折行、跨页重复表头、编码探测复用 PlainText；M1 两页视觉基线，216/216 测试通过 |
-| 分发：单程序集打包与 NuGet 准备 | **已完成（D21）** | 8 个运行时项目合并为 `src/Transtopdf`（`Core/Docx/Pptx/Xlsx/PlainText/Image/Markdown/Pdf` 模块目录 + 根目录门面，命名空间不变）；元数据 `Authors/Company=chp`、`PackageProjectUrl`/`RepositoryUrl=https://github.com/lc9901/transtopdf`、MIT（新增根目录 `LICENSE`）、版本 `0.1.0-preview.1`；新增 `src/Transtopdf/README.nuget.md` 与 `doc/09-快速开始与使用示例.md`；`dotnet pack` 产出单包 215,046 B（单 DLL，依赖仅 OpenXml/HarfBuzzSharp/CodePages）；本地源模拟第三方安装并跑通 docx/pptx/xlsx/txt/md/多图 6 路真实转换；`dotnet test` 216/216 通过；**未 commit、未 push nuget.org** |
+| 分发：单程序集打包与 NuGet 准备 | **已完成（D21）** | 8 个运行时项目合并为 `src/Transtopdf`（`Core/Docx/Pptx/Xlsx/PlainText/Image/Markdown/Pdf` 模块目录 + 根目录门面，命名空间不变）；元数据 `Authors/Company=chp`、`PackageProjectUrl`/`RepositoryUrl=https://github.com/lc9901/transtopdf`、MIT（新增根目录 `LICENSE`）、版本 `0.1.0-preview.1`；新增 `src/Transtopdf/README.nuget.md` 与 `doc/09-快速开始与使用示例.md`；`dotnet pack` 产出单包 215,046 B（单 DLL，依赖仅 OpenXml/HarfBuzzSharp/CodePages）；本地源模拟第三方安装并跑通 docx/pptx/xlsx/txt/md/多图 6 路真实转换；`dotnet test` 216/216 通过；已提交并推送 GitHub（`41975e9`），**未发布到 nuget.org** |
 
 ## 下一步
 
-1. **NuGet 首发（D21 收尾，待用户执行）**：①commit + push 本次改动到 GitHub（SourceLink 需要真实 commit）；②nuget.org 创建 API key（Scope: Push new packages，Glob `Transtopdf*`）；③`dotnet pack src\Transtopdf\Transtopdf.csproj -c Release -o scripts\tmp\nupkg` 后按根目录 `README.md`「发布到 NuGet」推 `.nupkg` 与 `.snupkg`；④索引完成后在全新空项目执行 `dotnet add package Transtopdf --version 0.1.0-preview.1` 复验；确认后把 `src/Directory.Build.props` 的 `Version` 改为 `1.0.0` 重发正式版。
+1. **NuGet 首发（D21 收尾，待用户执行）**：①已完成：D21 改动已提交并推送 GitHub（`41975e9`，SourceLink 可解析）；②nuget.org 创建 API key（Scope: Push new packages，Glob `Transtopdf*`）；③`dotnet pack src\Transtopdf\Transtopdf.csproj -c Release -o scripts\tmp\nupkg` 后按根目录 `README.md`「发布到 NuGet」推 `.nupkg` 与 `.snupkg`（注意：先推送本地尚未推送的 `e374a50`、`a1d008d` 两个提交，或至少保证待发布代码已在远端）；④索引完成后在全新空项目执行 `dotnet add package Transtopdf --version 0.1.0-preview.1` 复验；确认后把 `src/Directory.Build.props` 的 `Version` 改为 `1.0.0` 重发正式版。
 2. 阶段 5（图片）与阶段 6（Markdown）已完成并验证：`Transtopdf.Image` + `ImageConverter`、`Transtopdf.Markdown` + `MarkdownConverter`，`ImageConverterTests` 8 项 + `MarkdownConverterTests` 18 项 + I1/M1 视觉基线，全量 216/216 通过。`Transtopdf.Samples` 已改为命令行 Exe（`convert` / `batch`），`tests/samples/` 已提供 S1–S11、P1–P3、X1–X3、T1、M1 与 3 张 JPG/PNG 示例原始文件供手工验证（用法见 `README.md`「示例与手动验证」）。当前无已确认的下一阶段，候选（待用户确认）：
    - a) **CSV/TSV → PDF**：不引入 CsvHelper（自行解析引号/转义/分隔符），表格排版可复用 Markdown 表格成块或 XLSX 网格布局；
    - b) **HTML → PDF**：知识库富文本导出最常见，但需简化 HTML/CSS 排版引擎，成本最高，可只做常见子集（标题/段落/列表/表格/加粗斜体/链接/图片）；
@@ -110,6 +110,7 @@
 
 ## 变更记录
 
+- 2026-12-29：收尾提交（在 D21 合并结构下复验通过：`dotnet build -c Release` 0 错误、`dotnet test -c Release` 216/216、Samples CLI 转换 P1 58,294 B 与三图合并 196,157 B 正常、`link-ai-rules.mjs --check` 退出码 0）：`e374a50` 修复示例 PPTX 包结构（`RawPptx.cs`、`VisualSamples.cs`、`tests/samples/pptx/*`）；`a1d008d` 新增 Samples 命令行（`Transtopdf.Samples.csproj` 改 Exe、`Program.cs`）与 `tests/samples/` 22 个示例原始文件、更新 `doc/03`。两个提交均只在本地，未推远端；`scripts/tmp/out/`（手工验证 PDF）与 `scripts/tmp/nupkg/`（打包产物）为本地临时产物，已忽略未入库。
 - 2026-12-29：**单程序集合并与 NuGet 打包准备（D21，用户确认：格式 DLL 合并、Authors=`chp`、PackageProjectUrl 用 GitHub 仓库、MIT）**：①将 `Transtopdf.Core/Docx/Pptx/Xlsx/PlainText/Image/Markdown/Pdf` 8 个项目源码移入 `src/Transtopdf/{Core,Docx,Pptx,Xlsx,PlainText,Image,Markdown,Pdf}/`（命名空间保持不变），`Transtopdf.csproj` 直接引用 `DocumentFormat.OpenXml`+`HarfBuzzSharp`+`System.Text.Encoding.CodePages` 并 `InternalsVisibleTo Transtopdf.Tests`，删除 8 个旧项目目录与 sln 条目（sln 仅保留 `Transtopdf`、`Transtopdf.Tests`、`Transtopdf.Samples`）。②`Directory.Build.props`：`Authors/Company=chp`、`Copyright (c) 2026 chp`、`Version=0.1.0-preview.1`、`PackageProjectUrl`/`RepositoryUrl=https://github.com/lc9901/transtopdf`（保留 MIT 表达式、SourceLink、snupkg）。③新增根目录 `LICENSE`（MIT）、面向第三方的 `src/Transtopdf/README.nuget.md`（仓库根 README 不再打进包）与 `doc/09-快速开始与使用示例.md`，同步 `doc/README.md`、`doc/01`（D21 与依赖表）、`README.md`（快速开始/发布命令/工程形态）、`.ai/rules.md` 与 `modules/*.md`（模块目录路径、单程序集说明），并重跑 `scripts/link-ai-rules.mjs`（18 目标已同步）。④验证：`dotnet build src/Transtopdf.sln -c Release` 0 错误；`dotnet test -c Release` 216/216 通过；`dotnet pack src/Transtopdf/Transtopdf.csproj -c Release` 产出 `Transtopdf.0.1.0-preview.1.nupkg`（215,046 B，内含 `lib/net8.0/Transtopdf.dll` + README + nuspec，依赖仅 OpenXml 3.5.1 / HarfBuzzSharp 15.0.0 / CodePages 8.0.0）与 `.snupkg`；在临时第三方项目以本地源安装该包并执行 docx/pptx/xlsx/txt/md/多图 6 路真实转换全部成功（`%PDF-` 头、大小正常），临时文件已清理。未 commit、未 push nuget.org。
 
 - 2026-12-27：完成 `.ai/rules.md`（裁剪自 `pderreader_web/.ai`，剔除前端与旧项目专属规则，新增本项目红线、字体裁剪硬指标、许可红线、分层架构约束）。
@@ -151,7 +152,7 @@
 
 ## 待确认
 
-- NuGet 发布动作未执行：当前仓库工作区改动未 commit，且远端未 push（SourceLink 要求 GitHub 上存在对应 commit）；首发版本定为 `0.1.0-preview.1`（NuGet 版本不可覆盖，仅可 unlist），确认预发布验证通过后是否改 `1.0.0` 正式版，待用户决定并执行/授权发布（需 nuget.org API key）。
+- NuGet 发布动作未执行：D21 代码已提交并推送 GitHub（`41975e9`），本地另有 `e374a50`（示例 PPTX schema 修复）与 `a1d008d`（Samples CLI 与示例原始文件）两个提交**尚未推送**；首发版本定为 `0.1.0-preview.1`（NuGet 版本不可覆盖，仅可 unlist），确认预发布验证通过后是否改 `1.0.0` 正式版，待用户决定并执行/授权发布（需 nuget.org API key）。
 - 中文字体来源：默认宿主系统字体（已按 D8 采用），是否额外提供开源 CJK 字体附属包（SIL OFL）待后续决定，不阻塞编码。
 - 若 HarfBuzzSharp 15.0.0 在目标平台缺 native assets，需补对应 `HarfBuzzSharp.NativeAssets.*` 包（本机 win-x64 已实测通过）。
 - 合成示例原始文件（`tests/samples/`）由测试夹具手写 XML 导出。2026-12-28 已修正 `pptx/` P1–P3 并通过 `OpenXmlValidator`（0 错误）；同时用同一校验器发现 `docx/`（S1/S2/S3/S5/S9/S10/S11 存在 `w:spacing`/`w:ind`/`w:snapToGrid`/`w:headerReference` 子元素顺序、`wp:anchor` 缺 `l/t/r/b` 属性、书签 id 重复等 schema 报错）与 `xlsx/`（X1–X3 的 `printOptions` 位置）样例也有同类 schema 顺序问题，是否同样修正以通过 WPS/Office 严格校验，待用户确认（不影响转换器本身与测试）。
