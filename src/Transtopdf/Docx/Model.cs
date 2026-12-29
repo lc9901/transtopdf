@@ -4,6 +4,12 @@ namespace Transtopdf.Docx;
 
 internal enum ParagraphAlignment { Left, Center, Right, Justify }
 
+/// <summary>制表位类型（w:tab@val）：left/center/right 等，当前支持左/中/右对齐。</summary>
+internal enum TabAlignment { Left, Center, Right, Decimal, Bar }
+
+/// <summary>制表位定义（w:tabs/w:tab）：Position 为自左缩进（版面相对左边界）起算的 pt 位置。</summary>
+internal sealed record TabStopDef(double Position, TabAlignment Alignment = TabAlignment.Left, string Leader = "none");
+
 internal sealed class ParagraphProperties
 {
     public string? StyleId { get; set; }
@@ -14,8 +20,8 @@ internal sealed class ParagraphProperties
     public double FirstLineIndent { get; set; }
     public double SpaceBefore { get; set; }
     public double SpaceAfter { get; set; }
-    /// <summary>行距：自动行距时为倍数，exact/atLeast 时为磅值（point）。</summary>
-    public double LineSpacing { get; set; } = 1.15;
+    /// <summary>行距：自动行距时为倍数（缺省单倍），exact/atLeast 时为磅值（point）。</summary>
+    public double LineSpacing { get; set; } = 1.0;
     public bool LineSpacingExact { get; set; }
     public bool LineSpacingAtLeast { get; set; }
     public bool KeepNext { get; set; }
@@ -25,7 +31,7 @@ internal sealed class ParagraphProperties
     public bool? SnapToGrid { get; set; }
     public NumberingRef? Numbering { get; set; }
     public double DefaultTabStop { get; set; } = 36;
-    public List<double> TabStops { get; set; } = new();
+    public List<TabStopDef> TabStops { get; set; } = new();
 }
 
 internal sealed class RunProperties
@@ -121,7 +127,8 @@ internal sealed record TextBoxNode(
     PdfColor? Stroke,
     double StrokeWidth,
     AnchorPosition? Anchor,
-    List<BlockNode> Blocks) : InlineNode;
+    List<BlockNode> Blocks,
+    bool AutoFit = false) : InlineNode;
 
 /// <summary>可直接嵌入 PDF 的内联插图；Width/Height 已换算为 PDF point，Crop 为可选的源图裁剪区域。</summary>
 internal sealed record ImageNode(
@@ -206,6 +213,10 @@ internal sealed class SectionModel
     public double MarginLeft { get; set; } = 72;
     public double MarginRight { get; set; } = 72;
     public double Gutter { get; set; }
+    /// <summary>页眉距页面顶端距离（pt，w:pgMar@header，缺省 36pt）。</summary>
+    public double HeaderDistance { get; set; } = 36;
+    /// <summary>页脚距页面底端距离（pt，w:pgMar@footer，缺省 36pt）。</summary>
+    public double FooterDistance { get; set; } = 36;
     /// <summary>分栏数（w:cols@num，默认 1）。</summary>
     public int ColumnCount { get; set; } = 1;
     /// <summary>栏间距，pt（w:cols@space，默认 720 twips = 36pt）。</summary>

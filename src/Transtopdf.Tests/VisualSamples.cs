@@ -402,9 +402,10 @@ internal static class VisualSamples
     {
         var doc = new DocumentPackage();
         var body = doc.Body;
-        for (int i = 1; i <= 2600; i++)
+        // 单倍行距下约 96 页，3000 段确保页数稳定超过 100 页，不依赖默认行距倍数。
+        for (int i = 1; i <= 3000; i++)
         {
-            body.AppendChild(i == 2600
+            body.AppendChild(i == 3000
                 ? Para("长文档结束标记：用于确认全文分页、文本抽取与 xref 完整性。", null, () => RunProps(bold: true))
                 : Para($"第 {i} 段：这是用于验证长文档分页稳定性与交叉引用表完整性的中文段落内容，包含数字 {i * 7 % 1000} 与中英文混排 Token{i % 97}。"));
         }

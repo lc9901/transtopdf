@@ -362,6 +362,11 @@ internal static partial class DocxParser
             section.MarginLeft = TwipsToPt(Attr(pgMar, "left") ?? "1440");
             section.MarginRight = TwipsToPt(Attr(pgMar, "right") ?? "1440");
             section.Gutter = TwipsToPt(Attr(pgMar, "gutter") ?? "0");
+            // 页眉/页脚距页面边界的距离（缺省各 720 twips = 36pt）
+            if (Attr(pgMar, "header") is { } headerDist)
+                section.HeaderDistance = TwipsToPt(headerDist);
+            if (Attr(pgMar, "footer") is { } footerDist)
+                section.FooterDistance = TwipsToPt(footerDist);
         }
 
         if (sectPr.Element(W + "cols") is { } cols)
@@ -678,10 +683,22 @@ internal static partial class DocxParser
 
         foreach (var tab in pPr.Elements(W + "tabs")?.Elements(W + "tab") ?? Enumerable.Empty<XElement>())
         {
-            if (double.TryParse(Attr(tab, "pos"), NumberStyles.Float, Inv, out double pos))
-                target.TabStops.Add(TwipsToPt(pos.ToString(Inv)));
+            if (!double.TryParse(Attr(tab, "pos"), NumberStyles.Float, Inv, out double pos)) continue;
+            string? rawVal = Attr(tab, "val");
+            // clear/bar 不产生对齐目标（clear 用于取消样式继承的制表位，bar 仅画竖线），跳过
+            if (rawVal is "clear" or "bar") continue;
+            var alignment = rawVal switch
+            {
+                "right" or "end" => TabAlignment.Right,
+                "center" => TabAlignment.Center,
+                "decimal" => TabAlignment.Decimal,
+                _ => TabAlignment.Left,
+            };
+            string leader = (Attr(tab, "leader") ?? "none").Trim().ToLowerInvariant();
+            target.TabStops.Add(new TabStopDef(TwipsToPt(pos.ToString(Inv)), alignment, leader));
         }
-        target.TabStops.Sort();
+        // 制表位按位置升序，查找「下一个制表位」时顺序扫描即可
+        target.TabStops = target.TabStops.OrderBy(t => t.Position).ToList();
     }
 
     internal static void ApplyRunXml(RunProperties target, XElement rPr, ThemeFonts? theme = null)

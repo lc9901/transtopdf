@@ -40,7 +40,7 @@ internal sealed class ResolvedParagraph
     public double FirstLineIndent { get; set; }
     public double SpaceBefore { get; set; }
     public double SpaceAfter { get; set; }
-    public double LineSpacing { get; set; } = 1.15;
+    public double LineSpacing { get; set; } = 1.0;
     public bool LineSpacingExact { get; set; }
     public bool LineSpacingAtLeast { get; set; }
     public bool KeepNext { get; set; }
@@ -50,7 +50,7 @@ internal sealed class ResolvedParagraph
     public bool SnapToGrid { get; set; } = true;
     public NumberingRef? Numbering { get; set; }
     public double DefaultTabStop { get; set; } = 36;
-    public List<double> TabStops { get; set; } = new();
+    public List<TabStopDef> TabStops { get; set; } = new();
     public ResolvedRun DefaultRun { get; set; } = new();
 }
 
@@ -79,7 +79,7 @@ internal sealed class StyleResolver
             KeepLines = _styles.DefaultParagraph.KeepLines,
             PageBreakBefore = _styles.DefaultParagraph.PageBreakBefore,
             SnapToGrid = _styles.DefaultParagraph.SnapToGrid,
-            TabStops = new List<double>(_styles.DefaultParagraph.TabStops),
+            TabStops = new List<TabStopDef>(_styles.DefaultParagraph.TabStops),
         };
 
         string? styleId = paragraph.Properties.StyleId ?? _styles.DefaultParagraphStyleId;
@@ -101,7 +101,7 @@ internal sealed class StyleResolver
             FirstLineIndent = p.FirstLineIndent,
             SpaceBefore = p.SpaceBefore,
             SpaceAfter = p.SpaceAfter,
-            LineSpacing = p.LineSpacing > 0 ? p.LineSpacing : 1.15,
+            LineSpacing = p.LineSpacing > 0 ? p.LineSpacing : 1.0,
             LineSpacingExact = p.LineSpacingExact,
             LineSpacingAtLeast = p.LineSpacingAtLeast,
             KeepNext = p.KeepNext,
@@ -172,7 +172,7 @@ internal sealed class StyleResolver
         if (delta.FirstLineIndent != 0) target.FirstLineIndent = delta.FirstLineIndent;
         if (delta.SpaceBefore != 0) target.SpaceBefore = delta.SpaceBefore;
         if (delta.SpaceAfter != 0) target.SpaceAfter = delta.SpaceAfter;
-        if (delta.LineSpacing != 1.15 || delta.LineSpacingExact || delta.LineSpacingAtLeast)
+        if (delta.LineSpacing != 1.0 || delta.LineSpacingExact || delta.LineSpacingAtLeast)
         {
             target.LineSpacing = delta.LineSpacing;
             target.LineSpacingExact = delta.LineSpacingExact;
@@ -183,7 +183,7 @@ internal sealed class StyleResolver
         if (delta.PageBreakBefore) target.PageBreakBefore = true;
         if (delta.SnapToGrid.HasValue) target.SnapToGrid = delta.SnapToGrid;
         if (delta.Numbering is not null) target.Numbering = delta.Numbering;
-        if (delta.TabStops.Count > 0) target.TabStops = new List<double>(delta.TabStops);
+        if (delta.TabStops.Count > 0) target.TabStops = new List<TabStopDef>(delta.TabStops);
     }
 
     private static void MergeRun(ResolvedRun target, RunProperties delta)

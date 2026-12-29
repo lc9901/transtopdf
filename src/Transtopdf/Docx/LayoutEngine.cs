@@ -27,6 +27,11 @@ internal sealed partial class LayoutEngine
     private List<int> _pageSectionIndex = new();
     private List<int> _pageNumbers = new();
     private readonly Dictionary<string, (int PageIndex, double Top) > _bookmarks = new(StringComparer.Ordinal);
+    /// <summary>
+    /// 书签名 → 所在页的显示页号（考虑分节起始页码）。PAGEREF 域求值依赖它：
+    /// 第一遍布局时字典为空（目录位于书签之前），域回落缓存，布局结束后写入第一遍结果供第二遍使用。
+    /// </summary>
+    private readonly Dictionary<string, int> _bookmarkPageNumbers = new(StringComparer.Ordinal);
     private List<List<PdfLinkAnnotation>> _pageAnnotations = new();
 
     // 脚注/尾注：编号由文档序预扫描一次分配给每个引用节点实例；
@@ -150,6 +155,13 @@ internal sealed partial class LayoutEngine
         FlushFloatingObjects();
         RenderPageFootnotes();
         FinalizeAnnotations();
+        // 记录本遍布局得到的「书签 → 显示页号」，供下一遍布局求值 PAGEREF 域
+        _bookmarkPageNumbers.Clear();
+        foreach (var (name, dest) in _bookmarks)
+        {
+            if (dest.PageIndex >= 0 && dest.PageIndex < _pageNumbers.Count)
+                _bookmarkPageNumbers[name] = _pageNumbers[dest.PageIndex];
+        }
     }
 
     private void NewPage(SectionModel section, int sectionIndex, int pageNumber)
@@ -385,15 +397,7 @@ internal sealed partial class LayoutEngine
                 });
                 break;
             case FieldNode field:
-                string instruction = field.Instruction.ToUpperInvariant();
-                if (instruction.Contains("NUMPAGES", StringComparison.Ordinal))
-                    AddTextPieces(pieces, (_knownTotalPages > 0 ? _knownTotalPages : 1).ToString(Inv),
-                        paragraph.DefaultRun, link);
-                else if (instruction.Contains("PAGE", StringComparison.Ordinal))
-                    AddTextPieces(pieces, _currentPageNumber.ToString(Inv), paragraph.DefaultRun, link);
-                else
-                    foreach (var child in field.CachedResult)
-                        ExpandInline(child, paragraph, pieces, link);
+                ExpandField(field, paragraph, pieces, link);
                 break;
             case HyperlinkNode hyperlink:
                 // 内层嵌套超链接不覆盖外层目标
@@ -440,6 +444,65 @@ internal sealed partial class LayoutEngine
                 break;
         }
     }
+
+    /// <summary>
+    /// 域求值：按域指令首词分派。NUMPAGES 取总页数，PAGE 取当前显示页号，
+    /// PAGEREF 按书签解析目标页号（首遍布局时字典为空，回落域缓存结果），
+    /// HYPERLINK \l 把域结果渲染为指向书签的内部链接；其余域（含 TOC）渲染 Word 保存的缓存结果。
+    /// </summary>
+    private void ExpandField(FieldNode field, ResolvedParagraph paragraph, List<AtomicPiece> pieces, LinkTarget? link)
+    {
+        string[] tokens = field.Instruction.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        string name = tokens.Length > 0 ? tokens[0].ToUpperInvariant() : "";
+        switch (name)
+        {
+            case "NUMPAGES":
+                AddTextPieces(pieces, (_knownTotalPages > 0 ? _knownTotalPages : 1).ToString(Inv),
+                    FieldResultRun(field, paragraph), link);
+                return;
+            case "PAGE":
+                AddTextPieces(pieces, _currentPageNumber.ToString(Inv), FieldResultRun(field, paragraph), link);
+                return;
+            case "PAGEREF":
+                string? bookmark = tokens.Length > 1 ? TrimFieldToken(tokens[1]) : null;
+                if (bookmark is not null && _bookmarkPageNumbers.TryGetValue(bookmark, out int bookmarkPage))
+                {
+                    AddTextPieces(pieces, bookmarkPage.ToString(Inv), FieldResultRun(field, paragraph), link);
+                    return;
+                }
+                break;
+            case "HYPERLINK":
+                string? anchor = null;
+                for (int i = 1; i + 1 < tokens.Length; i++)
+                {
+                    if (string.Equals(tokens[i], "\\l", StringComparison.OrdinalIgnoreCase))
+                        anchor = TrimFieldToken(tokens[i + 1]);
+                }
+                if (anchor is not null)
+                {
+                    LinkTarget target = link ?? new LinkTarget(null, anchor);
+                    foreach (var child in field.CachedResult)
+                        ExpandInline(child, paragraph, pieces, target);
+                    return;
+                }
+                break;
+        }
+        foreach (var child in field.CachedResult)
+            ExpandInline(child, paragraph, pieces, link);
+    }
+
+    /// <summary>域结果沿用缓存结果中首个 run 的字符属性（字号、字体、颜色等），缺失时退回段落默认 run。</summary>
+    private ResolvedRun FieldResultRun(FieldNode field, ResolvedParagraph paragraph)
+    {
+        foreach (var child in field.CachedResult)
+        {
+            if (child is RunNode run)
+                return _styles.ResolveRun(run.Properties, paragraph);
+        }
+        return paragraph.DefaultRun;
+    }
+
+    private static string TrimFieldToken(string token) => token.Trim().Trim('"');
 
     /// <summary>脚注/尾注引用：按预分配编号生成上标片段，片段携带注信息供布局时登记到页脚注区。</summary>
     private void ExpandNoteReference(NoteReferenceNode node, ResolvedParagraph paragraph,
@@ -582,7 +645,7 @@ internal sealed partial class LayoutEngine
         double availableWidth, double maxImageHeight = 700)
     {
         var lines = new List<LayoutLine>();
-        var breaker = new ParagraphLineBreaker(pieces, paragraph, availableWidth, maxImageHeight);
+        var breaker = new ParagraphLineBreaker(this, pieces, paragraph, availableWidth, maxImageHeight);
         while (!breaker.Finished)
         {
             var line = breaker.Next(availableWidth);
@@ -602,15 +665,17 @@ internal sealed partial class LayoutEngine
     {
         private readonly List<AtomicPiece> _pieces;
         private readonly ResolvedParagraph _paragraph;
+        private readonly LayoutEngine _owner;
         private readonly double _maxImageWidth;
         private readonly double _maxImageHeight;
         private int _index;
         private bool _firstLine = true;
         private bool _anyLine;
 
-        public ParagraphLineBreaker(List<AtomicPiece> pieces, ResolvedParagraph paragraph,
+        public ParagraphLineBreaker(LayoutEngine owner, List<AtomicPiece> pieces, ResolvedParagraph paragraph,
             double maxImageWidth, double maxImageHeight)
         {
+            _owner = owner;
             _pieces = pieces;
             _paragraph = paragraph;
             _maxImageWidth = maxImageWidth;
@@ -679,7 +744,24 @@ internal sealed partial class LayoutEngine
                     continue;
                 }
 
-                double pieceWidth = piece.IsTab ? Math.Max(0, NextTabStop(x, _paragraph) - x) : piece.Width;
+                // 制表符：推进到下一个制表位；右/居中对齐会把后续内容整体移到制表位左侧，
+                // 中间空隙按制表位 leader 填充前导字符
+                if (piece.IsTab)
+                {
+                    var stop = ResolveTabStop(x, _paragraph);
+                    double contentStart = ResolveTabContentStart(stop, x, _index + 1);
+                    line.Items.Add((x, piece));
+                    if (contentStart > x + 0.5 && !string.IsNullOrEmpty(stop.Leader) && stop.Leader != "none")
+                        _owner.AddTabLeader(line, piece, x, contentStart, stop.Leader);
+                    x = contentStart;
+                    double tabRunSize = RunDrawSize(piece.Run);
+                    lineHeight = Math.Max(lineHeight, tabRunSize * 1.2 * LineHeightMultiplier(_paragraph));
+                    maxFontSize = Math.Max(maxFontSize, tabRunSize);
+                    _index++;
+                    continue;
+                }
+
+                double pieceWidth = piece.Width;
                 if (piece.Image is not null)
                 {
                     double maxW = Math.Max(10, _maxImageWidth);
@@ -698,20 +780,12 @@ internal sealed partial class LayoutEngine
                         pieceWidth = piece.Width;
                     }
                 }
-                if (!piece.IsSpace && piece.Bookmark is null && x + pieceWidth > limit && line.Items.Count > 0)
+                // 允许 0.5pt 容差：制表位常恰好落在版心右边界（如目录右对齐制表位）
+                if (!piece.IsSpace && piece.Bookmark is null && x + pieceWidth > limit + 0.5 && line.Items.Count > 0)
                     return Finish();
 
-                if (piece.IsTab)
-                {
-                    double nextTab = NextTabStop(x, _paragraph);
-                    line.Items.Add((nextTab - pieceWidth, piece));
-                    x = nextTab;
-                }
-                else
-                {
-                    line.Items.Add((x, piece));
-                    x += pieceWidth;
-                }
+                line.Items.Add((x, piece));
+                x += pieceWidth;
 
                 double pieceHeight = piece.ImageHeight > 0
                     ? piece.ImageHeight
@@ -734,14 +808,81 @@ internal sealed partial class LayoutEngine
             }
             return null;
         }
+
+        /// <summary>
+        /// 右对齐/居中制表位需要知道制表符之后紧跟的内容宽度，才能把内容整体摆到制表位左侧。
+        /// 内容范围为紧随制表符、直到下一个制表符/换行/分页/浮动对象之前的所有行内片段。
+        /// </summary>
+        private double ResolveTabContentStart(TabStopResolution stop, double x, int nextIndex)
+        {
+            if (stop.Alignment is not (TabAlignment.Right or TabAlignment.Center))
+                return stop.Position;
+            double width = 0;
+            for (int i = nextIndex; i < _pieces.Count; i++)
+            {
+                var p = _pieces[i];
+                if (p.IsTab || p.IsLineBreak || p.IsPageBreak || p.IsColumnBreak || p.IsFloatingObject) break;
+                width += p.Width;
+            }
+            double start = stop.Alignment == TabAlignment.Right
+                ? stop.Position - width
+                : stop.Position - width / 2;
+            return start > x ? start : x;
+        }
     }
 
-    private static double NextTabStop(double x, ResolvedParagraph paragraph)
+    /// <summary>解析后的制表位：目标位置（相对版心左边界，pt）、对齐方式与前导符名称。</summary>
+    private readonly record struct TabStopResolution(double Position, TabAlignment Alignment, string Leader);
+
+    /// <summary>取 x 右侧最近的制表位；段落未声明时按默认制表位步长（DefaultTabStop）左对齐推进。</summary>
+    private static TabStopResolution ResolveTabStop(double x, ResolvedParagraph paragraph)
     {
-        foreach (double stop in paragraph.TabStops)
-            if (stop > x + 0.5) return stop;
+        foreach (var stop in paragraph.TabStops)
+        {
+            if (stop.Position > x + 0.5)
+                return new TabStopResolution(stop.Position, stop.Alignment, stop.Leader);
+        }
         double step = paragraph.DefaultTabStop > 0 ? paragraph.DefaultTabStop : 36;
-        return (Math.Floor(x / step) + 1) * step;
+        return new TabStopResolution((Math.Floor(x / step + 1e-6) + 1) * step, TabAlignment.Left, "none");
+    }
+
+    /// <summary>
+    /// 在 [fromX, toX) 内为制表位绘制前导符：以点等字符按制表符所在 run 的字体与字号重复，
+    /// 整段作为一个文本片段参与排版（可被文本抽取，与 Word 前导符行为一致）。
+    /// </summary>
+    private void AddTabLeader(LayoutLine line, AtomicPiece tab, double fromX, double toX, string leader)
+    {
+        char? ch = leader switch
+        {
+            "dot" => '.',
+            "hyphen" => '-',
+            "underscore" => '_',
+            "middledot" => '\u00B7',
+            _ => null,
+        };
+        if (ch is null) return;
+        var run = tab.Run;
+        double drawSize = RunDrawSize(run);
+        // 前导符字符本身是 ASCII 字符（'.'、'-'、'_'），按西文槽取字体：
+        // 宋体下 '.' 为半宽（0.5em），而 Word/WPS 前导符用西文字体（如 Times New Roman）的
+        // 周期字形（0.25em），点距才是参照文档的一半；用东亚槽会导致点距稀一倍。
+        FontSource font = GetFont(run, eastAsian: false);
+        var single = _fonts.Shape(ch.Value.ToString(), font);
+        double pitch = _fonts.MeasureWidth(single, font, drawSize);
+        if (pitch < 0.5) return;
+        int count = (int)Math.Floor((toX - fromX + 0.01) / pitch);
+        if (count <= 0) return;
+        string text = new string(ch.Value, count);
+        var glyphs = _fonts.Shape(text, font);
+        line.Items.Add((fromX, new AtomicPiece
+        {
+            Text = text,
+            Run = run,
+            Font = font,
+            Glyphs = glyphs,
+            Width = _fonts.MeasureWidth(glyphs, font, drawSize),
+            Link = tab.Link,
+        }));
     }
 
     // ---------------- 段落绘制 ----------------
@@ -788,7 +929,7 @@ internal sealed partial class LayoutEngine
         }
 
         topY += resolved.SpaceBefore;
-        var breaker = new ParagraphLineBreaker(pieces, resolved, avail, maxImageHeight);
+        var breaker = new ParagraphLineBreaker(this, pieces, resolved, avail, maxImageHeight);
         double estimateHeight = EstimateLineHeight(resolved, section, gridActive);
         int lineIndex = 0;
 
@@ -1126,6 +1267,10 @@ internal sealed partial class LayoutEngine
         double height;
         if (piece.TextBox is not null)
         {
+            // 随内容收缩的文本框（a:spAutoFit / mso-fit-shape-to-text）：按实际内容宽高定位，
+            // 居中对齐才会以文字自身中心对齐（如页脚居中页码框）
+            if (piece.TextBox.AutoFit)
+                piece.TextBox = FitTextBoxToContent(piece.TextBox, section);
             width = piece.TextBox.Width;
             height = piece.TextBox.Height;
         }
@@ -1157,6 +1302,65 @@ internal sealed partial class LayoutEngine
             TextBox = piece.TextBox,
             Section = section,
         });
+    }
+
+    /// <summary>
+    /// 计算自动调整大小文本框（AutoFit）收缩后的尺寸：取内容最大行宽与总行高加上内边距，
+    /// 上限不超过声明的原始尺寸（只缩不放）。用于锚点居中对齐时以真实内容尺寸参与布局。
+    /// </summary>
+    private TextBoxNode FitTextBoxToContent(TextBoxNode box, SectionModel section)
+    {
+        if (box.Blocks.Count == 0) return box;
+        bool savedNotes = _suppressNotes;
+        _suppressNotes = true;
+        try
+        {
+            double availableWidth = Math.Max(10, box.Width - box.InsetLeft - box.InsetRight);
+            double maxLineWidth = 0;
+            double totalHeight = 0;
+            foreach (var block in box.Blocks)
+            {
+                if (block is ParagraphNode paragraph)
+                {
+                    var resolved = _styles.ResolveParagraph(paragraph);
+                    var pieces = ExpandInlines(paragraph.Inlines, resolved, null);
+                    var lines = SplitLines(pieces, resolved, availableWidth);
+                    totalHeight += resolved.SpaceBefore + resolved.SpaceAfter;
+                    foreach (var line in lines)
+                    {
+                        double lineWidth = 0;
+                        foreach (var (itemX, item) in line.Items)
+                        {
+                            if (item.IsFloatingObject) continue;
+                            if (item.IsTab)
+                            {
+                                lineWidth = Math.Max(lineWidth, ResolveTabStop(itemX, resolved).Position);
+                                continue;
+                            }
+                            lineWidth = Math.Max(lineWidth, itemX + item.Width);
+                        }
+                        maxLineWidth = Math.Max(maxLineWidth, lineWidth);
+                        totalHeight += line.Height;
+                    }
+                }
+                else if (block is TableNode table)
+                {
+                    totalHeight += MeasureTableHeight(table, availableWidth);
+                    maxLineWidth = availableWidth;
+                }
+            }
+            double width = maxLineWidth + box.InsetLeft + box.InsetRight + 0.6;
+            double height = totalHeight + box.InsetTop + box.InsetBottom + 0.6;
+            return box with
+            {
+                Width = Math.Clamp(width, box.InsetLeft + box.InsetRight + 1, box.Width),
+                Height = Math.Clamp(height, box.InsetTop + box.InsetBottom + 1, box.Height),
+            };
+        }
+        finally
+        {
+            _suppressNotes = savedNotes;
+        }
     }
 
     /// <summary>
@@ -1541,22 +1745,18 @@ internal sealed partial class LayoutEngine
 
                 double contentLeft = headerFooterLeft;
                 double contentWidth = headerFooterWidth;
-                double headerTop = Math.Max(8, section.MarginTop * 0.35);
-                double footerTop = section.PageHeight - section.MarginBottom + 8;
+                // 页眉自页面上边距起按「页眉距顶端距离」定位；页脚整体贴底，底边距页面底端「页脚距离」
+                // （w:pgMar@header/@footer，缺省 36pt），因此页脚需先量出内容总高再确定起点
+                double headerTop = section.HeaderDistance;
+                double footerBottomLimit = section.PageHeight - section.FooterDistance;
 
                 if (headerId is not null && _model.HeaderFooters.TryGetValue(headerId, out var header))
-                {
-                    double y = headerTop;
-                    foreach (var block in header.Blocks)
-                        if (block is ParagraphNode hp)
-                            y = LayoutParagraph(hp, contentLeft, contentWidth, y, section.PageHeight, section);
-                }
+                    RenderHeaderFooterBlocks(header.Blocks, contentLeft, contentWidth, headerTop, section);
                 if (footerId is not null && _model.HeaderFooters.TryGetValue(footerId, out var footer))
                 {
-                    double y = footerTop;
-                    foreach (var block in footer.Blocks)
-                        if (block is ParagraphNode fp)
-                            y = LayoutParagraph(fp, contentLeft, contentWidth, y, section.PageHeight, section);
+                    double footerHeight = MeasureNoteBlocksHeight(footer.Blocks, contentWidth);
+                    double footerTop = Math.Max(0, footerBottomLimit - footerHeight);
+                    RenderHeaderFooterBlocks(footer.Blocks, contentLeft, contentWidth, footerTop, section);
                 }
             }
         }
@@ -1572,6 +1772,29 @@ internal sealed partial class LayoutEngine
             _knownTotalPages = savedTotalPages;
             _suppressNotes = savedSuppressNotes;
             _suppressWrap = savedSuppressWrap;
+        }
+    }
+
+    /// <summary>
+    /// 顺序排布页眉或页脚内联／表格块：按正常段落、表格管线绘制，不分页也不启用行网格。
+    /// 页眉页脚可含表格（如页眉信息表）与浮动文本框（如居中的页码框），二者都须完整处理。
+    /// </summary>
+    private void RenderHeaderFooterBlocks(IReadOnlyList<BlockNode> blocks, double left, double width,
+        double topY, SectionModel section)
+    {
+        double bottom = section.PageHeight;
+        double y = topY;
+        foreach (var block in blocks)
+        {
+            switch (block)
+            {
+                case ParagraphNode paragraph:
+                    y = LayoutParagraph(paragraph, left, width, y, bottom, section, allowPageBreak: false);
+                    break;
+                case TableNode table:
+                    y = LayoutTable(table, left, width, y, bottom, section, allowPageBreak: false);
+                    break;
+            }
         }
     }
 

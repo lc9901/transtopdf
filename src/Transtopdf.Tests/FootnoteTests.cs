@@ -260,7 +260,9 @@ public sealed class FootnoteTests
     public void Convert_FootnoteArea_ReservesSpaceBeforePagination()
     {
         var sb = new StringBuilder();
-        for (int i = 1; i <= 50; i++)
+        // 单倍行距下每段 1 行（约 12.6pt），50 段可全部容于一页；用 80 段确保正文必然跨页，
+        // 从而能观察到脚注区挤占正文可用高度后第一页正文行数减少。
+        for (int i = 1; i <= 80; i++)
         {
             string tail = $"行{i}：用于验证脚注区高度参与正文分页判断的中文段落内容。";
             if (i == 1)

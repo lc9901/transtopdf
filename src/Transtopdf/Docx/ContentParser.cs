@@ -56,6 +56,13 @@ internal static partial class DocxParser
         var inlines = new List<InlineNode>();
         var fieldStack = new Stack<FieldState>();
         ReadInlineChildren(p, props, inlines, fieldStack, ctx);
+        // 跨段落域（如目录 TOC 域：begin/separate 在首条，end 在末条之后）：
+        // 段落结束时仍未闭合的域，其已展开的结果内容按本段普通内容渲染，直接摊平到本段行内流
+        while (fieldStack.Count > 0)
+        {
+            var state = fieldStack.Pop();
+            if (state.InResult) inlines.AddRange(state.Cached);
+        }
         return new ParagraphNode(props, inlines);
     }
 
@@ -99,17 +106,7 @@ internal static partial class DocxParser
 
             if (child.Name == W + "fldChar")
             {
-                string type = Attr(child, "fldCharType") ?? "";
-                if (type == "begin")
-                    fieldStack.Push(new FieldState());
-                else if (type == "separate" && fieldStack.Count > 0)
-                    fieldStack.Peek().InResult = true;
-                else if (type == "end" && fieldStack.Count > 0)
-                {
-                    var state = fieldStack.Pop();
-                    var node = new FieldNode(state.Instruction.ToString().Trim(), state.Cached);
-                    AppendInline(output, fieldStack, node);
-                }
+                HandleFieldChar(Attr(child, "fldCharType") ?? "", output, fieldStack);
                 continue;
             }
 
@@ -177,8 +174,7 @@ internal static partial class DocxParser
 
             if (child.Name == W + "r")
             {
-                foreach (var inline in ParseRun(child, ctx))
-                    AppendInline(output, fieldStack, inline);
+                ReadRun(child, output, fieldStack, ctx);
                 continue;
             }
 
@@ -195,56 +191,118 @@ internal static partial class DocxParser
             fieldStack.Peek().Cached.Add(node);
     }
 
-    private static List<InlineNode> ParseRun(XElement r, ParseContext ctx)
+    /// <summary>
+    /// 处理域控制字符（w:fldChar，位于 w:r 内）：begin 压栈、separate 进入结果区、end 出栈并生成 FieldNode。
+    /// </summary>
+    private static void HandleFieldChar(string type, List<InlineNode> output, Stack<FieldState> fieldStack)
+    {
+        if (type == "begin")
+        {
+            fieldStack.Push(new FieldState());
+        }
+        else if (type == "separate" && fieldStack.Count > 0)
+        {
+            fieldStack.Peek().InResult = true;
+        }
+        else if (type == "end" && fieldStack.Count > 0)
+        {
+            var state = fieldStack.Pop();
+            AppendInline(output, fieldStack, new FieldNode(state.Instruction.ToString().Trim(), state.Cached));
+        }
+    }
+
+    /// <summary>
+    /// 读取一个 run 的子元素：域控制字符（w:fldChar / w:instrText）与普通内容按文档顺序处理，
+    /// 使域指令、域结果与嵌套域（如 HYPERLINK 内嵌 PAGEREF）都能正确进入各自的域状态。
+    /// </summary>
+    private static void ReadRun(XElement r, List<InlineNode> output, Stack<FieldState> fieldStack, ParseContext ctx)
     {
         var props = new RunProperties();
         var rPr = r.Element(W + "rPr");
         if (rPr is not null) ApplyRunXml(props, rPr, ctx.Theme);
 
-        var result = new List<InlineNode>();
         foreach (var child in r.Elements())
         {
             if (child.Name == W + "rPr" || child.Name == W + "rPrChange") continue;
-            if (child.Name == W + "t")
-                result.Add(new RunNode(props, child.Value));
-            else if (child.Name == W + "tab")
-                result.Add(new TabNode(props));
-            else if (child.Name == W + "br")
+            if (child.Name == W + "fldChar")
             {
-                string? breakType = Attr(child, "type");
-                result.Add(new BreakNode(props,
-                    PageBreak: breakType == "page",
-                    ColumnBreak: breakType == "column"));
+                HandleFieldChar(Attr(child, "fldCharType") ?? "", output, fieldStack);
+                continue;
             }
-            else if (child.Name == W + "cr")
-                result.Add(new BreakNode(props, false));
-            else if (child.Name == W + "noBreakHyphen")
-                result.Add(new RunNode(props, "-"));
-            else if (child.Name == W + "softHyphen")
-                result.Add(new RunNode(props, "\u00AD"));
-            else if (child.Name == W + "footnoteReference" || child.Name == W + "endnoteReference")
+            if (child.Name == W + "instrText")
             {
-                bool isEndnote = child.Name == W + "endnoteReference";
-                if (int.TryParse(Attr(child, "id"), NumberStyles.Integer, Inv, out int noteId) && noteId > 0)
-                    result.Add(new NoteReferenceNode(noteId, isEndnote, props));
+                if (fieldStack.Count > 0 && !fieldStack.Peek().InResult)
+                    fieldStack.Peek().Instruction.Append(child.Value);
+                continue;
             }
-            else if (child.Name == W + "footnoteRef" || child.Name == W + "endnoteRef")
+            foreach (var inline in ParseRunContent(child, props, ctx))
+                AppendInline(output, fieldStack, inline);
+        }
+    }
+
+    private static List<InlineNode> ParseRunContent(XElement child, RunProperties props, ParseContext ctx)
+    {
+        var result = new List<InlineNode>();
+        if (child.Name == W + "t")
+            result.Add(new RunNode(props, child.Value));
+        else if (child.Name == W + "tab")
+            result.Add(new TabNode(props));
+        else if (child.Name == W + "br")
+        {
+            string? breakType = Attr(child, "type");
+            result.Add(new BreakNode(props,
+                PageBreak: breakType == "page",
+                ColumnBreak: breakType == "column"));
+        }
+        else if (child.Name == W + "cr")
+            result.Add(new BreakNode(props, false));
+        else if (child.Name == W + "noBreakHyphen")
+            result.Add(new RunNode(props, "-"));
+        else if (child.Name == W + "softHyphen")
+            result.Add(new RunNode(props, "\u00AD"));
+        else if (child.Name == W + "footnoteReference" || child.Name == W + "endnoteReference")
+        {
+            bool isEndnote = child.Name == W + "endnoteReference";
+            if (int.TryParse(Attr(child, "id"), NumberStyles.Integer, Inv, out int noteId) && noteId > 0)
+                result.Add(new NoteReferenceNode(noteId, isEndnote, props));
+        }
+        else if (child.Name == W + "footnoteRef" || child.Name == W + "endnoteRef")
+        {
+            result.Add(new NoteMarkerNode(child.Name == W + "endnoteRef", props));
+        }
+        else if (child.Name == W + "sym")
+        {
+            // 符号字体（Symbol/Wingdings）暂不支持
+        }
+        else if (child.Name == W + "drawing")
+            result.AddRange(ParseDrawing(child, ctx));
+        else if (child.Name == W + "pict")
+            result.AddRange(ParseVmlPict(child, ctx));
+        else if (child.Name == W + "object")
+            result.Add(new UnsupportedObjectNode("object"));
+        else if (child.Name == MC + "AlternateContent")
+        {
+            // 硬事实：只能取一份，优先 mc:Choice；沿用外层 run 的字符属性解析其中的内容
+            var chosen = child.Element(MC + "Choice") ?? child.Element(MC + "Fallback");
+            if (chosen is not null)
             {
-                result.Add(new NoteMarkerNode(child.Name == W + "endnoteRef", props));
-            }
-            else if (child.Name == W + "sym")
-                continue; // 符号字体（Symbol/Wingdings）暂不支持
-            else if (child.Name == W + "drawing")
-                result.AddRange(ParseDrawing(child, ctx));
-            else if (child.Name == W + "pict")
-                result.AddRange(ParseVmlPict(child, ctx));
-            else if (child.Name == W + "object")
-                result.Add(new UnsupportedObjectNode("object"));
-            else if (child.Name == MC + "AlternateContent")
-            {
-                var chosen = child.Element(MC + "Choice") ?? child.Element(MC + "Fallback");
-                if (chosen is not null)
-                    result.AddRange(ParseRun(chosen, ctx));
+                foreach (var nested in chosen.Elements())
+                {
+                    if (nested.Name == W + "rPr" || nested.Name == W + "rPrChange") continue;
+                    if (nested.Name == W + "r")
+                    {
+                        var nestedProps = new RunProperties();
+                        var nestedRPr = nested.Element(W + "rPr");
+                        if (nestedRPr is not null) ApplyRunXml(nestedProps, nestedRPr, ctx.Theme);
+                        foreach (var inner in nested.Elements())
+                        {
+                            if (inner.Name == W + "rPr" || inner.Name == W + "rPrChange") continue;
+                            result.AddRange(ParseRunContent(inner, nestedProps, ctx));
+                        }
+                        continue;
+                    }
+                    result.AddRange(ParseRunContent(nested, props, ctx));
+                }
             }
         }
         return result;
@@ -272,7 +330,7 @@ internal static partial class DocxParser
                 var (l, t, r, b) = ParseTextBoxInsets(container);
                 var blocks = ParseBlocks(txbxContent, ctx);
                 result.Add(new TextBoxNode(w, h, l, t, r, b, fill, stroke, strokeWidth,
-                    isFloating ? anchor : null, blocks));
+                    isFloating ? anchor : null, blocks, AutoFit: IsAutoFitShape(container)));
                 continue;
             }
 
@@ -535,8 +593,15 @@ internal static partial class DocxParser
         }
 
         var (l, t, r, b) = ParseVmlTextBoxInsets(Attr(textbox, "inset"));
-        return new TextBoxNode(w, h, l, t, r, b, fill, stroke, strokeWidth, anchor, ParseBlocks(content, ctx));
+        bool autoFit = string.Equals(ParseVmlStyleValue(Attr(textbox, "style"), "mso-fit-shape-to-text"), "t",
+            StringComparison.OrdinalIgnoreCase);
+        return new TextBoxNode(w, h, l, t, r, b, fill, stroke, strokeWidth, anchor, ParseBlocks(content, ctx),
+            AutoFit: autoFit);
     }
+
+    /// <summary>DrawingML 文本框是否随内容收缩（wps:bodyPr 下的 a:spAutoFit）。</summary>
+    private static bool IsAutoFitShape(XElement container)
+        => container.Descendants(A + "spAutoFit").Any();
 
     /// <summary>VML 相对基准名映射到与 DrawingML 一致的内部名称。</summary>
     private static string MapVmlHorizontalRelative(string? raw) => raw?.Trim().ToLowerInvariant() switch
