@@ -713,8 +713,16 @@ internal static partial class DocxParser
 
         if (pPr.Element(W + "spacing") is { } spacing)
         {
-            if (Attr(spacing, "before") is { } before) target.SpaceBefore = TwipsToPt(before);
-            if (Attr(spacing, "after") is { } after) target.SpaceAfter = TwipsToPt(after);
+            if (Attr(spacing, "before") is { } before)
+            {
+                target.SpaceBefore = TwipsToPt(before);
+                target.SpaceBeforeSet = true;
+            }
+            if (Attr(spacing, "after") is { } after)
+            {
+                target.SpaceAfter = TwipsToPt(after);
+                target.SpaceAfterSet = true;
+            }
             // 自动段距（HTML 粘贴段落 Normal (Web) 常见）与以行为单位的段距：
             // beforeAutospacing/afterAutospacing 为 0 时需显式覆盖样式继承来的自动段距，故保留 null/true/false 三态。
             if (Attr(spacing, "beforeAutospacing") is { } beforeAuto) target.SpaceBeforeAuto = IsOnOff(beforeAuto);

@@ -20,6 +20,12 @@ internal sealed class ParagraphProperties
     public double FirstLineIndent { get; set; }
     public double SpaceBefore { get; set; }
     public double SpaceAfter { get; set; }
+    /// <summary>
+    /// 是否显式声明过 w:spacing@before / @after。仅凭值 0 无法区分「未声明」与「显式 0」：
+    /// 显式 0 必须覆盖样式继承的段前/段后距（中文 Title 等样式常带 before/after，段落再写 0 清零）。
+    /// </summary>
+    public bool SpaceBeforeSet { get; set; }
+    public bool SpaceAfterSet { get; set; }
     /// <summary>w:spacing@beforeAutospacing/afterAutospacing：true 时忽略 before/after 与 *Lines，按自动段距；null 未声明。</summary>
     public bool? SpaceBeforeAuto { get; set; }
     public bool? SpaceAfterAuto { get; set; }
@@ -225,10 +231,20 @@ internal sealed class TableRowNode
     public List<TableCellNode> Cells { get; set; } = new();
 }
 
+/// <summary>表格单元格垂直对齐（w:tcPr/w:vAlign，缺省 top）。</summary>
+internal enum TableCellVerticalAlign
+{
+    Top,
+    Center,
+    Bottom,
+}
+
 internal sealed class TableCellNode
 {
     public int GridSpan { get; set; } = 1;
     public bool IsVMergeContinue { get; set; }
+    /// <summary>w:tcPr/w:vAlign：单元格内容在行高（vMerge 合并区为合并区总高）内的垂直对齐方式。</summary>
+    public TableCellVerticalAlign VerticalAlign { get; set; } = TableCellVerticalAlign.Top;
     public double? Width { get; set; }
     public PdfColor? Shading { get; set; }
     public TableBorders? Borders { get; set; }

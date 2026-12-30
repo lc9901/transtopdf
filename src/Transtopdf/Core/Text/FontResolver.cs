@@ -76,6 +76,19 @@ internal sealed class FontResolver : IDisposable
         ["等线light"] = "等线",
     };
 
+    /// <summary>
+    /// 已知字体家族的自然行高比例 =（hhea ascender − descender + lineGap）/ unitsPerEm，用于文档网格的
+    /// 单倍行高吸附。请求字体缺失、按别名字体替代时（如 华文仿宋 → 仿宋）仍按请求家族的度量计算，
+    /// 否则会与 WPS/Word 的行高不一致：华文仿宋 STFangsong 为 (986+315)/1000 = 1.301，12pt 自然行高
+    /// 15.612pt 刚超过 15.6pt 网格间距，1.5 倍行距吸附为 2 格 31.2pt（WPS 实测）；替代字体仿宋
+    /// simfang.ttf 的比例 1.141 只有 13.7pt，会误落 1 格。
+    /// </summary>
+    private static readonly Dictionary<string, double> KnownFamilyLineRatios = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["华文仿宋"] = 1.301,
+        ["stfangsong"] = 1.301,
+    };
+
     private static readonly string[] LastResortFiles =
         { "simhei.ttf", "msyh.ttc", "simsun.ttc", "arial.ttf" };
 
@@ -156,6 +169,7 @@ internal sealed class FontResolver : IDisposable
     private readonly Dictionary<FontSource, HarfBuzzNative.HarfBuzzFace> _faces = new();
     private readonly Dictionary<FontSource, int> _upem = new();
     private readonly Dictionary<FontSource, (double Ascent, double Descent)> _verticalMetrics = new();
+    private readonly Dictionary<FontSource, double> _lineHeightRatios = new();
     private readonly Dictionary<string, bool> _cjkSupport = new(StringComparer.Ordinal);
     private readonly Dictionary<string, FontSource> _cjkFallback = new(StringComparer.Ordinal);
     private List<string>? _directoryFontFiles;
@@ -460,6 +474,44 @@ internal sealed class FontResolver : IDisposable
         }
         _verticalMetrics[font] = metrics;
         return metrics;
+    }
+
+    /// <summary>
+    /// 字体的自然单倍行高比例（相对字号）：取自 hhea 的 ascender − descender + lineGap，
+    /// 即 WPS/Word 文档网格「单倍行高」的字体自然高度（宋体/黑体/仿宋为 1.141，微软雅黑 1.320）。
+    /// 文档网格下行高 = ceil(字号 × 比例 / linePitch) × linePitch；请求字体缺失但命中
+    /// <see cref="KnownFamilyLineRatios"/> 时以请求家族度量为准。解析失败回落 1.2。
+    /// </summary>
+    public double GetLineHeightRatio(FontSource font)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_lineHeightRatios.TryGetValue(font, out double cached))
+            return cached;
+        double ratio = 1.2;
+        if (KnownFamilyLineRatios.TryGetValue(Normalize(font.FamilyName), out double known))
+        {
+            ratio = known;
+        }
+        else
+        {
+            try
+            {
+                var parsed = TrueTypeFont.Parse(font.Data, font.FaceIndex, requireCmap: false);
+                if (parsed.UnitsPerEm > 0)
+                {
+                    double natural = Math.Abs((double)parsed.Ascent) + Math.Abs((double)parsed.Descent) +
+                                     Math.Abs((double)parsed.LineGap);
+                    double candidate = natural / parsed.UnitsPerEm;
+                    if (candidate > 0.5 && candidate < 2.5) ratio = candidate;
+                }
+            }
+            catch (Exception)
+            {
+                // hhea 缺失或损坏时回落 1.2em 经验值，不中断排版
+            }
+        }
+        _lineHeightRatios[font] = ratio;
+        return ratio;
     }
 
     public void Dispose()

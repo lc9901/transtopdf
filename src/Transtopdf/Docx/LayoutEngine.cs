@@ -382,6 +382,10 @@ internal sealed partial class LayoutEngine
     private (double Ascent, double Descent) GetRunMetrics(ResolvedRun run)
         => _fonts.GetVerticalMetrics(GetFont(run, eastAsian: true));
 
+    /// <summary>run 默认（东亚脚本）字体的自然行高比例（hhea asc − desc + lineGap），用于网格单倍行高吸附。</summary>
+    private double GetRunLineRatio(ResolvedRun run)
+        => _fonts.GetLineHeightRatio(GetFont(run, eastAsian: true));
+
     // ---------------- 原子片段与行切分 ----------------
 
     /// <summary>同一次超链接展开共享的目标对象，用于把跨多个片段的矩形合并为一个链接注释。</summary>
@@ -443,6 +447,14 @@ internal sealed partial class LayoutEngine
         /// <summary>行内主导字体（最大字号片段）的升部/降部比例，用于网格行高下的基线定位。</summary>
         public double AscentRatio = 0.86;
         public double DescentRatio = 0.14;
+        /// <summary>行内主导字体（最大字号片段）的自然行高比例（hhea asc − desc + lineGap / upm），用于网格单倍行高吸附。</summary>
+        public double LineHeightRatio = 1.2;
+        /// <summary>
+        /// 行内主导文字片段的实际字号（CJK 优先、同字号取升部大者）；空行/纯图片行/纯文本框行为 0。
+        /// 网格单倍行高必须用「实际片段字号 × 该字体自然行高比例」：表格单元格段落默认 run 为 Normal 12pt
+        /// 而实际文字 10.5pt，若混用 MaxFontSize(12) × 文字字体比例会把 1 格误算成 2 格 31.2pt（WPS 实测 23.4pt）。
+        /// </summary>
+        public double LineFontSize;
         public bool HasImage;
         /// <summary>行内含内联文本框：保持其自然行高、不参与网格吸附（与图片行区分，1.5/1.9 既有约定）。</summary>
         public bool HasTextBox;
@@ -824,17 +836,21 @@ internal sealed partial class LayoutEngine
             double lineHeight = 0;
             double maxFontSize = _paragraph.DefaultRun.FontSize;
             var defaultMetrics = _owner.GetRunMetrics(_paragraph.DefaultRun);
+            double defaultLineRatio = _owner.GetRunLineRatio(_paragraph.DefaultRun);
             // 基线度量取「行内主导字体」：有东亚字符时按字号最大的东亚片段字体（宋体/黑体等，
             // WPS 实测 22pt 目录条目按宋体 0.8594/0.1406 定基线，而非行内数字的 Arial/Times）；
             // 纯西文行按字号最大的西文片段字体；空行回落默认 run 的字体。
             double bestSize = 0, bestAscent = defaultMetrics.Ascent, bestDescent = defaultMetrics.Descent;
+            double bestLineRatio = defaultLineRatio;
             double cjkBestSize = 0, cjkAscent = defaultMetrics.Ascent, cjkDescent = defaultMetrics.Descent;
+            double cjkLineRatio = defaultLineRatio;
             bool hasCjk = false;
 
             void TrackMetrics(AtomicPiece piece, double pieceFontSize)
             {
                 if (piece.Font is null) return;
                 var metrics = _owner._fonts.GetVerticalMetrics(piece.Font);
+                double lineRatio = _owner._fonts.GetLineHeightRatio(piece.Font);
                 bool cjk = false;
                 for (int i = 0; i < piece.Text.Length; i++)
                 {
@@ -849,6 +865,7 @@ internal sealed partial class LayoutEngine
                         cjkBestSize = pieceFontSize;
                         cjkAscent = metrics.Ascent;
                         cjkDescent = metrics.Descent;
+                        cjkLineRatio = lineRatio;
                     }
                 }
                 else if (bestSize <= 0 || pieceFontSize > bestSize + 1e-6 ||
@@ -857,6 +874,7 @@ internal sealed partial class LayoutEngine
                     bestSize = pieceFontSize;
                     bestAscent = metrics.Ascent;
                     bestDescent = metrics.Descent;
+                    bestLineRatio = lineRatio;
                 }
             }
 
@@ -871,6 +889,9 @@ internal sealed partial class LayoutEngine
                 line.MaxFontSize = maxFontSize;
                 line.AscentRatio = hasCjk ? cjkAscent : bestSize > 0 ? bestAscent : defaultMetrics.Ascent;
                 line.DescentRatio = hasCjk ? cjkDescent : bestSize > 0 ? bestDescent : defaultMetrics.Descent;
+                line.LineHeightRatio = hasCjk ? cjkLineRatio : bestSize > 0 ? bestLineRatio : defaultLineRatio;
+                double dominantSize = hasCjk ? cjkBestSize : bestSize;
+                line.LineFontSize = dominantSize > 0 ? dominantSize : 0;
                 line.PageBreakAfter = pageBreakAfter;
                 line.ColumnBreakAfter = columnBreakAfter;
                 if (_index >= _pieces.Count) Finished = true;
@@ -1358,20 +1379,11 @@ internal sealed partial class LayoutEngine
     }
 
     /// <summary>
-    /// 文档行网格下的「单倍行高」基准：自然行高（1.2em）向上吸附到 linePitch 整数倍
-    /// （WPS 实测：22pt TOC 单倍行高为 2 格 31.2pt，12pt 正文为 1 格 15.6pt）。
-    /// </summary>
-    private static double GridSingleLineHeight(double fontSize, SectionModel section)
-    {
-        double pitch = section.DocGridLinePitch;
-        if (pitch <= 0.5) return fontSize * 1.2;
-        return SnapAutoLineHeight(fontSize * 1.2, section, true);
-    }
-
-    /// <summary>
     /// 按段落行距规则给出实际行高：exact 用固定磅值；atLeast 取自然行高与磅值之大者（网格生效时再向上吸附）；
-    /// auto 行距在网格生效时：单倍 = 自然行高向上吸附到 linePitch 整数倍，多倍 = 倍数 × linePitch
-    /// （WPS 实测：12pt 1.5 倍行距 23.4pt，22pt 2.4 倍标题 37.44pt）；
+    /// auto 行距在网格生效时：先求自然单倍行高 = max(行内最大字号 × 字体自然行高比例, 行自然高 / 倍数)，
+    /// 单倍直接吸附到 linePitch 整数倍；多倍取 max(倍数 × linePitch, 吸附后的单倍行高)。
+    /// WPS 实测：华文仿宋 12pt/14pt 1.5 倍均占 2 格 31.2pt，黑体 12pt 1.5 倍为 1.5×15.6=23.4pt，
+    /// 黑体 16pt 1.5 倍、22pt 单倍占 2 格 31.2pt；表格单元格与正文同一规则（10.5pt 1.5 倍 23.4pt）。
     /// 含图片的行按「图片高 + 字体降部」向上吸附到 linePitch 整数倍（WPS 实测 171.05pt 图片占 12 格 187.2pt、
     /// 303pt 图片占 20 格 312pt，图片在行内上下居中）。
     /// </summary>
@@ -1397,15 +1409,22 @@ internal sealed partial class LayoutEngine
             return Math.Ceiling(natural / pitch - 1e-6) * pitch;
         }
         double multiplier = LineHeightMultiplier(resolved);
-        if (multiplier > 1.02) return multiplier * pitch;
-        return GridSingleLineHeight(line.MaxFontSize, section);
+        // 单倍自然行高：有文字行取「主导片段实际字号 × 该字体自然行高比例」，空行/无文字行取 0
+        // （空段落按 line.Height / 倍数 = 默认字号 × 1.2 回落，WPS 实测封面空段 1.5 倍为 23.4 而非 31.2）。
+        // line.Height/倍数 同时兜住 1.2em 基准与混排大字号片段。
+        double singleNatural = line.LineFontSize > 0 ? line.LineFontSize * line.LineHeightRatio : 0;
+        if (multiplier > 1e-6)
+            singleNatural = Math.Max(singleNatural, line.Height / multiplier);
+        double single = SnapAutoLineHeight(singleNatural, section, true);
+        return multiplier > 1.02 ? Math.Max(multiplier * pitch, single) : single;
     }
 
     /// <summary>行高估算：用于环绕避让的纵向带判断与整段保持估算，与 ResolveLineHeight 保持同一网格规则。</summary>
-    private static double EstimateLineHeight(ResolvedParagraph resolved, SectionModel section, bool gridActive)
+    private double EstimateLineHeight(ResolvedParagraph resolved, SectionModel section, bool gridActive)
     {
         double fontSize = resolved.DefaultRun.FontSize;
         double multiplier = LineHeightMultiplier(resolved);
+        double lineRatio = GetRunLineRatio(resolved.DefaultRun);
         double natural = fontSize * 1.2 * multiplier;
         if (resolved.LineSpacingExact) return Math.Max(1, resolved.LineSpacing);
         if (resolved.LineSpacingAtLeast)
@@ -1419,8 +1438,9 @@ internal sealed partial class LayoutEngine
         if (!gridActive) return natural;
         double linePitch = section.DocGridLinePitch;
         if (linePitch <= 0.5) return natural;
-        if (multiplier > 1.02) return multiplier * linePitch;
-        return GridSingleLineHeight(fontSize, section);
+        double singleNatural = Math.Max(fontSize * lineRatio, fontSize * 1.2);
+        double single = SnapAutoLineHeight(singleNatural, section, true);
+        return multiplier > 1.02 ? Math.Max(multiplier * linePitch, single) : single;
     }
 
     /// <summary>

@@ -762,6 +762,17 @@ internal static partial class DocxParser
             var vMerge = tcPr.Element(W + "vMerge");
             if (vMerge is not null && Attr(vMerge, "val") != "restart")
                 cell.IsVMergeContinue = true;
+            // w:vAlign 决定内容在行高内的垂直位置（WPS 对 center 单元格在行高内垂直居中，缺省 top）
+            string? vAlign = Attr(tcPr.Element(W + "vAlign"), "val");
+            if (vAlign is not null)
+            {
+                cell.VerticalAlign = vAlign.ToLowerInvariant() switch
+                {
+                    "center" => TableCellVerticalAlign.Center,
+                    "bottom" => TableCellVerticalAlign.Bottom,
+                    _ => TableCellVerticalAlign.Top,
+                };
+            }
             if (tcPr.Element(W + "tcW") is { } tcW &&
                 double.TryParse(Attr(tcW, "w"), NumberStyles.Float, Inv, out double w))
                 cell.Width = w / 20.0;

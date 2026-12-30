@@ -133,34 +133,57 @@ internal sealed partial class LayoutEngine
             double mb = cell.MarginBottom ?? props.CellMarginBottom;
             double contentW = Math.Max(10, w - ml - mr);
 
-            double h = 0;
-            if (!cell.IsVMergeContinue)
-            {
-                foreach (var block in cell.Blocks)
-                {
-                    if (block is ParagraphNode paragraph)
-                    {
-                        var resolved = _styles.ResolveParagraph(paragraph);
-                        var pieces = ExpandInlines(paragraph.Inlines, resolved, null);
-                        var lines = SplitLines(pieces, resolved,
-                            Math.Max(10, contentW - resolved.LeftIndent - resolved.RightIndent));
-                        bool grid = TableGridActive(section, resolved);
-                        h += resolved.SpaceBefore
-                            + (section is null
-                                ? lines.Sum(l => l.Height)
-                                : lines.Sum(l => ResolveLineHeight(l, resolved, section, grid)))
-                            + resolved.SpaceAfter;
-                    }
-                    else if (block is TableNode nested)
-                    {
-                        h += MeasureTableHeight(nested, contentW, section);
-                    }
-                }
-            }
+            double h = cell.IsVMergeContinue ? 0 : MeasureCellContentHeight(cell, contentW, section);
             height = Math.Max(height, h + mt + mb);
             col += span;
         }
         return height;
+    }
+
+    /// <summary>单元格内容高度（段落行高/段前段后 + 嵌套表格，不含上下内边距）；用于行高测量与 vAlign 垂直定位。</summary>
+    private double MeasureCellContentHeight(TableCellNode cell, double contentWidth, SectionModel? section)
+    {
+        if (cell.IsVMergeContinue) return 0;
+        double h = 0;
+        foreach (var block in cell.Blocks)
+        {
+            if (block is ParagraphNode paragraph)
+            {
+                var resolved = _styles.ResolveParagraph(paragraph);
+                var pieces = ExpandInlines(paragraph.Inlines, resolved, null);
+                var lines = SplitLines(pieces, resolved,
+                    Math.Max(10, contentWidth - resolved.LeftIndent - resolved.RightIndent));
+                bool grid = TableGridActive(section, resolved);
+                h += resolved.SpaceBefore
+                    + (section is null
+                        ? lines.Sum(l => l.Height)
+                        : lines.Sum(l => ResolveLineHeight(l, resolved, section, grid)))
+                    + resolved.SpaceAfter;
+            }
+            else if (block is TableNode nested)
+            {
+                h += MeasureTableHeight(nested, contentWidth, section);
+            }
+        }
+        return h;
+    }
+
+    /// <summary>
+    /// vMerge 合并区（restart 行至最后一个续格）的行高总和，供 vAlign 在合并区总高内垂直定位内容。
+    /// 合并区超过当前页可用高度时按 maxHeight 截断（跨页 vMerge 的完整跨页居中未实现，避免内容画到页外）。
+    /// </summary>
+    private double MeasureVMergeAreaHeight(TableNode table, int restartRow, int targetCol, double[] colWidths,
+        TableProperties props, SectionModel? section, double maxHeight)
+    {
+        double sum = 0;
+        for (int r = restartRow; r < table.Rows.Count; r++)
+        {
+            var c = CellAt(table.Rows[r], targetCol);
+            if (r > restartRow && c?.IsVMergeContinue != true) break;
+            sum += MeasureRowHeight(table.Rows[r], colWidths, props, section);
+            if (sum >= maxHeight - 0.01) return maxHeight;
+        }
+        return sum;
     }
 
     private double MeasureTableHeight(TableNode table, double contentWidth, SectionModel? section = null)
@@ -225,16 +248,36 @@ internal sealed partial class LayoutEngine
 
             if (!cell.IsVMergeContinue)
             {
-                // 单元格内容从行顶内缩一层行边框厚度开始（WPS 实测文本基线随边框厚度下移 0.5pt）
-                double cy = topY + mt + RowBorderAllowance(props);
-                double cellBottom = Math.Min(contentBottom, topY + rowHeight - mb);
+                // 单元格内容默认从行顶内缩一层行边框厚度开始（WPS 实测文本基线随边框厚度下移 0.5pt）；
+                // w:vAlign=center/bottom 时在行高（vMerge restart 格为合并区总高）内垂直定位。
+                double contentW = Math.Max(10, w - ml - mr);
+                double allowance = RowBorderAllowance(props);
+                double areaHeight = rowHeight;
+                if (mergeDown)
+                {
+                    double maxArea = Math.Max(rowHeight, contentBottom - topY);
+                    areaHeight = MeasureVMergeAreaHeight(table, rowIndex, col, colWidths, props, section, maxArea);
+                }
+                // 仅居中/底部对齐需要内容高；Top 对齐偏移恒为 0，避免无谓的重复测量
+                double contentHeight = cell.VerticalAlign == TableCellVerticalAlign.Top
+                    ? 0
+                    : MeasureCellContentHeight(cell, contentW, section);
+                double free = Math.Max(0, areaHeight - mt - mb - allowance - contentHeight);
+                double verticalOffset = cell.VerticalAlign switch
+                {
+                    TableCellVerticalAlign.Center => free / 2,
+                    TableCellVerticalAlign.Bottom => free,
+                    _ => 0,
+                };
+                double cy = topY + mt + allowance + verticalOffset;
+                double cellBottom = Math.Min(contentBottom, topY + Math.Max(rowHeight, areaHeight) - mb);
                 foreach (var block in cell.Blocks)
                 {
                     if (block is ParagraphNode paragraph)
-                        cy = LayoutParagraph(paragraph, cellX + ml, Math.Max(10, w - ml - mr),
+                        cy = LayoutParagraph(paragraph, cellX + ml, contentW,
                             cy, cellBottom, section, allowPageBreak: false, inTableCell: true);
                     else if (block is TableNode nested)
-                        cy = LayoutTable(nested, cellX + ml, Math.Max(10, w - ml - mr),
+                        cy = LayoutTable(nested, cellX + ml, contentW,
                             cy, cellBottom, section, allowPageBreak: false);
                 }
             }

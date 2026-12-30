@@ -211,8 +211,16 @@ internal sealed class StyleResolver
         if (delta.LeftIndent != 0) target.LeftIndent = delta.LeftIndent;
         if (delta.RightIndent != 0) target.RightIndent = delta.RightIndent;
         if (delta.FirstLineIndent != 0) target.FirstLineIndent = delta.FirstLineIndent;
-        if (delta.SpaceBefore != 0) target.SpaceBefore = delta.SpaceBefore;
-        if (delta.SpaceAfter != 0) target.SpaceAfter = delta.SpaceAfter;
+        if (delta.SpaceBeforeSet || delta.SpaceBefore != 0)
+        {
+            target.SpaceBefore = delta.SpaceBefore;
+            target.SpaceBeforeSet = target.SpaceBeforeSet || delta.SpaceBeforeSet;
+        }
+        if (delta.SpaceAfterSet || delta.SpaceAfter != 0)
+        {
+            target.SpaceAfter = delta.SpaceAfter;
+            target.SpaceAfterSet = target.SpaceAfterSet || delta.SpaceAfterSet;
+        }
         if (delta.SpaceBeforeAuto.HasValue) target.SpaceBeforeAuto = delta.SpaceBeforeAuto;
         if (delta.SpaceAfterAuto.HasValue) target.SpaceAfterAuto = delta.SpaceAfterAuto;
         if (delta.SpaceBeforeLines.HasValue) target.SpaceBeforeLines = delta.SpaceBeforeLines;

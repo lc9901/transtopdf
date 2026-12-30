@@ -30,6 +30,8 @@ internal sealed class TrueTypeFont
     public int YMax { get; }
     public short Ascent { get; }
     public short Descent { get; }
+    /// <summary>hhea 行间距（自然行高 = Ascent - Descent + LineGap，WPS/Word 的字体自然行高依据）。</summary>
+    public short LineGap { get; }
 
     public IReadOnlyDictionary<uint, ushort> UnicodeToGlyph { get; }
     public IReadOnlyDictionary<ushort, uint> GlyphToUnicode { get; }
@@ -78,6 +80,7 @@ internal sealed class TrueTypeFont
         var hhea = RequireTable("hhea");
         Ascent = I16(data, hhea.Offset + 4);
         Descent = I16(data, hhea.Offset + 6);
+        LineGap = I16(data, hhea.Offset + 8);
         int numOfLongHorMetrics = U16(data, hhea.Offset + 34);
 
         var maxp = RequireTable("maxp");
