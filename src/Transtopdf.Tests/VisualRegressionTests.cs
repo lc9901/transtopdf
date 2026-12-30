@@ -116,6 +116,43 @@ public sealed class VisualRegressionTests
         }
     }
 
+    /// <summary>CSV / TSV 阶段视觉基线：C1（RFC 4180 与跨页表头）、C2（制表符分列与引号字面量）。</summary>
+    [Theory]
+    [InlineData("C1", 2)]
+    [InlineData("C2", 1)]
+    public void Tabular_Samples_MatchVisualBaselines(string sampleId, int expectedPages)
+    {
+        using var stream = sampleId == "C1" ? VisualSamples.BuildCsv(sampleId) : VisualSamples.BuildTsv(sampleId);
+        using var pdf = new MemoryStream();
+        if (sampleId == "C1") CsvConverter.Convert(stream, pdf);
+        else TsvConverter.Convert(stream, pdf);
+        AssertVisualBaselines(sampleId, pdf.ToArray(), expectedPages);
+    }
+
+    /// <summary>ODT 阶段视觉基线：O1（标题/样式/列表/表格/图片/页眉页脚/跨页）。</summary>
+    [Theory]
+    [InlineData("O1", 2)]
+    public void Odt_Samples_MatchVisualBaselines(string sampleId, int expectedPages)
+    {
+        using var odt = VisualSamples.BuildOdt(sampleId);
+        using var pdf = new MemoryStream();
+        OdtConverter.Convert(odt, pdf);
+        AssertVisualBaselines(sampleId, pdf.ToArray(), expectedPages);
+    }
+
+    /// <summary>ODS / ODP 阶段视觉基线：O2（网格/样式/数字/跨页表头）、O3（两页幻灯片）。</summary>
+    [Theory]
+    [InlineData("O2", 2)]
+    [InlineData("O3", 2)]
+    public void OdsOdp_Samples_MatchVisualBaselines(string sampleId, int expectedPages)
+    {
+        using var stream = sampleId == "O2" ? VisualSamples.BuildOds(sampleId) : VisualSamples.BuildOdp(sampleId);
+        using var pdf = new MemoryStream();
+        if (sampleId == "O2") OdsConverter.Convert(stream, pdf);
+        else OdpConverter.Convert(stream, pdf);
+        AssertVisualBaselines(sampleId, pdf.ToArray(), expectedPages);
+    }
+
     private void AssertVisualBaselines(string sampleId, byte[] bytes, int expectedPages)
     {
         var pages = PdfiumHelper.RenderPagesRgb(bytes, RenderDpi);

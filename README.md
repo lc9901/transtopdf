@@ -1,6 +1,6 @@
 # transtopdf
 
-C# 实现的 `docx` / `pptx` / `xlsx` / `txt` / 图片（`jpg`、`png`）/ `markdown` → PDF 转换库，对外以**单一 NuGet 包 `Transtopdf`**（单一程序集 `Transtopdf.dll`，**D21**）分发。
+C# 实现的 `docx` / `pptx` / `xlsx` / `txt` / 图片（`jpg`、`png`）/ `markdown` / `csv`、`tsv` / `odt`、`ods`、`odp` → PDF 转换库，对外以**单一 NuGet 包 `Transtopdf`**（单一程序集 `Transtopdf.dll`，**D21**）分发。
 
 **核心约束**：全进程内解析与生成，不依赖 Microsoft Office、WPS、OnlyOffice、LibreOffice、COM 自动化或任何外部转换进程；PDF 必须做字体子集裁剪，不整份嵌入字体。
 
@@ -19,6 +19,11 @@ PptxConverter.Convert("deck.pptx", "deck.pdf");
 XlsxConverter.Convert("report.xlsx", "report.pdf");
 TxtConverter.Convert("notes.txt", "notes.pdf");
 MarkdownConverter.Convert("README.md", "readme.pdf");
+CsvConverter.Convert("table.csv", "table.pdf");
+TsvConverter.Convert("data.tsv", "data.pdf");
+OdtConverter.Convert("doc.odt", "doc.pdf");
+OdsConverter.Convert("sheet.ods", "sheet.pdf");
+OdpConverter.Convert("slides.odp", "slides.pdf");
 ImageConverter.Convert(new[] { "1.jpg", "2.png" }, "album.pdf");   // 多图合一
 
 // 流 + 异步 + 选项
@@ -45,7 +50,9 @@ await PptxConverter.ConvertAsync(input, output, options);
 - 阶段 4（纯文本 TXT → PDF）：**已完成**（D18）：`Transtopdf.PlainText` + `TxtConverter` 覆盖编码探测（UTF-8/UTF-16/UTF-32/GB18030）、换行与换页符、控制字符清理、A4 固定版式（1 英寸边距/10.5pt/1.5 倍行距/4 空格制表位）、中英字体回退、按词/按字折行与超长 token 强拆、自动分页；T1 三页视觉基线，188/188 测试通过。
 - 阶段 5（图片 JPEG/PNG → PDF）：**已完成**（D19）：`Transtopdf.Image` + `ImageConverter` 覆盖一张图一页（按图片方向取 A4 横向/纵向、等比缩放居中、无页边距）、多张图片按顺序合并为一本 PDF、JPEG `/DCTDecode` 与 PNG FlateDecode 透传、非 JPEG/PNG 按 `ImageFallbackPolicy` 回退、500 页 / 100 MB 上限；I1 两页视觉基线，216/216 测试通过。
 - 阶段 6（Markdown → PDF）：**已完成**（D20）：`Transtopdf.Markdown` + `MarkdownConverter` 覆盖 GFM 常见子集（ATX/Setext 标题、段落、粗体/斜体/删除线/行内代码/链接与协议白名单、围栏代码块、有序/无序/嵌套/任务列表、引用、GFM 管道表格跨页重复表头、分隔线、独占段落本地图片）、A4 纵向版式与中英字体分段折行、编码探测复用纯文本模块；M1 两页视觉基线，216/216 测试通过。
-- 分发（D21，2026-12-29）：8 个运行时项目合并为单项目 `src/Transtopdf` / 单程序集 `Transtopdf.dll` / 单 NuGet 包 `Transtopdf`；`0.1.0-preview.1` 打包与本地源第三方安装验证通过（产出 215 KB nupkg，依赖仅 OpenXml/HarfBuzzSharp/CodePages），尚未发布到 nuget.org。
+- 阶段 7（CSV / TSV → PDF）：**已完成**（D24）：`Transtopdf.Tabular` + `CsvConverter`/`TsvConverter`：RFC 4180 引号/转义/引号内换行（TSV 不做引号状态机）、编码探测复用纯文本、A4 表格版式（表头底纹与每页重复、列宽按自然宽封顶 45% 版心并迭代缩放、单元格折行与超长 token 强拆、跨页重复表头）；C1/C2 视觉基线，全量 274/274 测试通过。
+- 阶段 8（ODT / ODS / ODP → PDF）：**已完成**（D25）：`Transtopdf.Odf` + `OdtConverter`/`OdsConverter`/`OdpConverter`：零新增依赖（`ZipArchive` + `XmlReader`），校验 `mimetype` 与 ZIP/XML 安全上限；ODT 标题大纲/样式继承/列表/表格/链接/图片/页眉页脚页码字段两遍回填/PDF 书签；ODS 重复行列/合并单元格/打印区域与隐藏表/数字日期格式/跨页表头；ODP 一页一张幻灯片、`z-index` 与文档顺序、母版背景、形状填充与 `svg:stroke-*` 边框、文本框、图片与链接注释；O1–O3 视觉基线，全量 274/274 测试通过。
+- 分发（D21，2026-12-29）：8 个运行时项目合并为单项目 `src/Transtopdf` / 单程序集 `Transtopdf.dll` / 单 NuGet 包 `Transtopdf`；`0.1.0-preview.1` 打包与本地源第三方安装验证通过（产出 215 KB nupkg，依赖仅 OpenXml/HarfBuzzSharp/CodePages），已发布到 nuget.org；`0.2.0-preview` 已完成打包与本地复验，待手工上传。
 - 字体修复（D22，2026-12-29）：`FontResolver` 支持多词家族名（`Microsoft YaHei`/`Times New Roman`/`Courier New` 等）、粗/斜体/粗斜体变体、TTC 按 PostScript 名精确选 face；DOCX 分离 `ascii`/`eastAsia` 字体槽并解析 `theme1.xml` 主题字体；DOCX/PPTX/XLSX/TXT/Markdown 统一按字符脚本回退 CJK 字体；`PdfWriter` 容忍仅含 `.notdef` 的字体子集（不再因 TTC/空 cmap 转换失败）；补充**合成斜体**：`SimHei`/`宋体` 等无斜体变体的字体被请求斜体时按 PDF 文本矩阵斜切（tan 12°）绘制，自带斜体变体的字体（`Arial` 等）仍用真斜体，直体与斜体不再被合并为同一绘制指令（DOCX/PPTX/XLSX/Markdown 全部格式生效）；全量 232/232 测试通过（`FontResolutionTests` 16 项），20 个 DOCX + 8 个 PPTX 字体变体探针全部成功；S1/M1/P1/X1 基线重生成并人工核对。注：粗体仍只用字体自带粗体变体文件，`SimHei`/`宋体` 暂无合成粗体。
 
 ## 技术路线
@@ -62,8 +69,8 @@ OOXML 解析（DocumentFormat.OpenXml）→ 文档 IR → 布局引擎 → 绘�
 ```
 
 - 目标框架：**.NET 8.0**
-- 工程形态（**D21**，2026-12-29）：运行时模块合并为**单一项目 `src/Transtopdf`**，内部按目录与命名空间分层（`Core/`、`Docx/`、`Pptx/`、`Xlsx/`、`PlainText/`、`Image/`、`Markdown/`、`Pdf/` 与门面转换器），打包产出单个 `Transtopdf` NuGet 包 / 单个 `Transtopdf.dll`；分层约束（解析不碰 PDF、布局是唯一几何来源、写入器不认识 OOXML）不变
-- 主包运行时依赖：`DocumentFormat.OpenXml`（MIT）+ `HarfBuzzSharp`（MIT）+ `System.Text.Encoding.CodePages`（MIT，仅用于 TXT 的 GBK/GB18030 解码）
+- 工程形态（**D21**，2026-12-29）：运行时模块合并为**单一项目 `src/Transtopdf`**，内部按目录与命名空间分层（`Core/`、`Docx/`、`Pptx/`、`Xlsx/`、`PlainText/`、`Image/`、`Markdown/`、`Tabular/`、`Odf/`、`Pdf/` 与门面转换器），打包产出单个 `Transtopdf` NuGet 包 / 单个 `Transtopdf.dll`；分层约束（解析不碰 PDF、布局是唯一几何来源、写入器不认识 OOXML）不变
+- 主包运行时依赖：`DocumentFormat.OpenXml`（MIT）+ `HarfBuzzSharp`（MIT）+ `System.Text.Encoding.CodePages`（MIT，仅用于 TXT/CSV/TSV 的 GBK/GB18030 解码）；CSV/TSV 与 ODF 模块零新增依赖
 - PDFiumCore（Apache-2.0）：仅测试项目使用，负责渲染页图与文本抽取校验
 - SkiaSharp（MIT）：可选依赖，仅用于非 JPEG/PNG 位图解码与复杂图形降级；不参与 PDF 生成
 - 字体来源：默认使用宿主系统字体，可通过 `ConversionOptions.FontDirectories` 扩展；是否提供开源 CJK 字体附属包待定
@@ -136,7 +143,7 @@ Windows 可用 `scripts\link-ai-rules.bat`，Linux/Git Bash 可用 `sh scripts/l
 
 ## 文档索引
 
-详见 [`doc/README.md`](doc/README.md)。关键决策见 [`doc/01-总体方案与选型.md`](doc/01-总体方案与选型.md)，DOCX 设计见 [`doc/02-DOCX转换设计.md`](doc/02-DOCX转换设计.md)，纯文本设计见 [`doc/06-纯文本转换设计.md`](doc/06-纯文本转换设计.md)，图片设计见 [`doc/07-图片转换设计.md`](doc/07-图片转换设计.md)，Markdown 设计见 [`doc/08-Markdown转换设计.md`](doc/08-Markdown转换设计.md)，验收基线见 [`doc/03-验收样本与基线.md`](doc/03-验收样本与基线.md)，第三方接入示例见 [`doc/09-快速开始与使用示例.md`](doc/09-快速开始与使用示例.md)。
+详见 [`doc/README.md`](doc/README.md)。关键决策见 [`doc/01-总体方案与选型.md`](doc/01-总体方案与选型.md)，DOCX 设计见 [`doc/02-DOCX转换设计.md`](doc/02-DOCX转换设计.md)，纯文本设计见 [`doc/06-纯文本转换设计.md`](doc/06-纯文本转换设计.md)，图片设计见 [`doc/07-图片转换设计.md`](doc/07-图片转换设计.md)，Markdown 设计见 [`doc/08-Markdown转换设计.md`](doc/08-Markdown转换设计.md)，CSV/TSV 设计见 [`doc/10-CSV与TSV转换设计.md`](doc/10-CSV与TSV转换设计.md)，ODF 设计见 [`doc/11-ODF转换设计.md`](doc/11-ODF转换设计.md)，验收基线见 [`doc/03-验收样本与基线.md`](doc/03-验收样本与基线.md)，第三方接入示例见 [`doc/09-快速开始与使用示例.md`](doc/09-快速开始与使用示例.md)。
 
 ## 许可
 

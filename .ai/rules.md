@@ -112,7 +112,7 @@
 
 - 目标框架默认 `net8.0`；所有代码放 `src/`，所有文档放 `doc/`，根目录只放 `README.md` 与 `PROGRESS.md`。
 - 构建产物、依赖缓存一律在 `src/` 内（如 `src/build/bin/`、`src/*/obj/`），不提交。
-- 工程形态（**D21**，2026-12-29）：运行时为**单一项目 `src/Transtopdf`**、单一程序集 `Transtopdf.dll`、单一 NuGet 包 `Transtopdf`。内部按模块目录与命名空间分层：`Core/`（`Transtopdf.Core`：IR、公共模型、异常、字体注册表）、`Docx/`、`Pptx/`（阶段 2）、`Xlsx/`（阶段 3）、`PlainText/`（阶段 4，TXT 解析与排版）、`Image/`（阶段 5，JPEG/PNG 一图一页）、`Markdown/`（阶段 6，GFM 子集解析与排版）、`Pdf/`（`IPdfWriter` + 自研写入器 + 子集化）；项目根目录放 `DocxConverter` 等门面（`namespace Transtopdf`）。`Transtopdf.Tests`（经 `InternalsVisibleTo` 访问内部类型）与 `Transtopdf.Samples` 保持独立项目。新增格式必须作为模块目录并入 `src/Transtopdf`，复用 Core 与 Pdf 模块，不得另起程序集或另起 PDF 输出。
+- 工程形态（**D21**，2026-12-29）：运行时为**单一项目 `src/Transtopdf`**、单一程序集 `Transtopdf.dll`、单一 NuGet 包 `Transtopdf`。内部按模块目录与命名空间分层：`Core/`（`Transtopdf.Core`：IR、公共模型、异常、字体注册表）、`Docx/`、`Pptx/`（阶段 2）、`Xlsx/`（阶段 3）、`PlainText/`（阶段 4，TXT 解析与排版）、`Image/`（阶段 5，JPEG/PNG 一图一页）、`Markdown/`（阶段 6，GFM 子集解析与排版）、`Tabular/`（阶段 7，CSV/TSV 表格解析与排版）、`Odf/`（阶段 8，ODT/ODS/ODP 包解析、样式与排版）、`Pdf/`（`IPdfWriter` + 自研写入器 + 子集化）；项目根目录放 `DocxConverter` 等门面（`namespace Transtopdf`）。`Transtopdf.Tests`（经 `InternalsVisibleTo` 访问内部类型）与 `Transtopdf.Samples` 保持独立项目。新增格式必须作为模块目录并入 `src/Transtopdf`，复用 Core 与 Pdf 模块，不得另起程序集或另起 PDF 输出。
 - 模块目录与命名空间一一对应（如 `src/Transtopdf/Docx` ↔ `Transtopdf.Docx`），模块间可经 `internal` 直接访问（同一程序集）。
 
 ### 7.2 流水线分层（不得破坏）
@@ -142,7 +142,7 @@ OOXML 解析（DocumentFormat.OpenXml）→ 文档 IR → 布局引擎 → 绘�
 
 ### 7.4 阶段推进
 
-- DOCX 已功能封版（D15）：真实样本基线与增强项列入 `PROGRESS.md`「未来扩展（DOCX）」，不阻塞后续阶段；PPTX / XLSX / 纯文本 / 图片 / Markdown 的设计与阶段分级见 `doc/04`、`doc/05`、`doc/06`、`doc/07`、`doc/08`，设计范围以对应文档为准（各里程碑仍先设计后编码，新增项目/模块目录、公开 API、IR 公共类型变更照常走审批）。
+- DOCX 已功能封版（D15）：真实样本基线与增强项列入 `PROGRESS.md`「未来扩展（DOCX）」，不阻塞后续阶段；PPTX / XLSX / 纯文本 / 图片 / Markdown / CSV·TSV / ODF 的设计与阶段分级见 `doc/04`、`doc/05`、`doc/06`、`doc/07`、`doc/08`、`doc/10`、`doc/11`，设计范围以对应文档为准（各里程碑仍先设计后编码，新增项目/模块目录、公开 API、IR 公共类型变更照常走审批）。
 - 后续格式复用 `Transtopdf.Core` 的 IR 基类、字体子集管线与 `IPdfWriter`，不得另起一套 PDF 输出。
 
 ## 8. 依赖、环境与配置
@@ -262,6 +262,8 @@ OOXML 解析（DocumentFormat.OpenXml）→ 文档 IR → 布局引擎 → 绘�
 | 涉及纯文本（TXT）编码探测、解析、折行分页版式、`TxtConverter` | `.ai/modules/plaintext.md` |
 | 涉及图片（JPEG/PNG）转 PDF、多图合一、页尺寸与居中、`ImageConverter` | `.ai/modules/image.md` |
 | 涉及 Markdown（GFM 子集）解析、版式、列表/引用/代码块/表格/图片、`MarkdownConverter` | `.ai/modules/markdown.md` |
+| 涉及 CSV/TSV（RFC 4180）解析、列宽/折行/表头重复、`CsvConverter`/`TsvConverter` | `.ai/modules/tabular.md` |
+| 涉及 ODF（ODT/ODS/ODP）包读取、样式继承、三类内容排版、`Odt/Ods/OdpConverter` | `.ai/modules/odf.md` |
 | 涉及 PDF 写入、字体裁剪、图像嵌入、输出校验、依赖许可 | `.ai/modules/pdf-backend.md` |
 
 新增模块子规则时同步更新本节索引。

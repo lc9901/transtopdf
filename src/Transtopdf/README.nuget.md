@@ -1,6 +1,6 @@
 # Transtopdf
 
-纯托管 C# 文档转 PDF 库：DOCX / PPTX / XLSX / TXT / JPEG·PNG 图片 / Markdown → PDF。  
+纯托管 C# 文档转 PDF 库：DOCX / PPTX / XLSX / TXT / JPEG·PNG 图片 / Markdown / CSV·TSV / ODT·ODS·ODP → PDF。  
 全进程内解析与生成，**不依赖 Office / WPS / OnlyOffice / LibreOffice / COM 或任何外部转换进程**；PDF 内置字体子集裁剪（只嵌入实际使用的字形），不整份嵌入字体。
 
 - 目标框架：**.NET 8.0**
@@ -25,6 +25,10 @@ dotnet add package Transtopdf
 | `.txt` | `TxtConverter` | 编码探测（UTF-8/UTF-16/UTF-32/GB18030）、换页符、制表位、中英折行、自动分页 |
 | `.jpg` / `.png` | `ImageConverter` | 一图一页、A4 横纵向自适应、等比居中；支持多图按顺序合并为一本 PDF |
 | `.md` | `MarkdownConverter` | GFM 常见子集：标题、段落、强调、行内代码、链接、围栏代码块、列表/任务列表、引用、管道表格、分隔线、本地图片 |
+| `.csv` / `.tsv` | `CsvConverter` / `TsvConverter` | RFC 4180 引号/转义/引号内换行（TSV 不启用引号状态机）、编码探测、A4 表格版式、表头每页重复、单元格折行与超长 token 强拆 |
+| `.odt` | `OdtConverter` | 标题大纲（PDF 书签）、段落/字符样式继承、列表、表格、链接、图片、页眉页脚与页码字段 |
+| `.ods` | `OdsConverter` | 重复行列与合并单元格、数字/货币/百分比/日期格式、打印区域与隐藏表、跨页重复表头 |
+| `.odp` | `OdpConverter` | 幻灯片一页一张、自定义页面尺寸、母版背景、形状填充与边框、文本框、图片、超链接 |
 
 ## 快速开始
 
@@ -38,6 +42,11 @@ PptxConverter.Convert("deck.pptx", "deck.pdf");
 XlsxConverter.Convert("report.xlsx", "report.pdf");
 TxtConverter.Convert("notes.txt", "notes.pdf");
 MarkdownConverter.Convert("README.md", "readme.pdf");   // 相对图片按 md 所在目录解析
+CsvConverter.Convert("table.csv", "table.pdf");
+TsvConverter.Convert("data.tsv", "data.pdf");
+OdtConverter.Convert("doc.odt", "doc.pdf");
+OdsConverter.Convert("sheet.ods", "sheet.pdf");
+OdpConverter.Convert("slides.odp", "slides.pdf");
 
 // 多张图片按顺序合并为一本 PDF（仅 JPEG/PNG）
 ImageConverter.Convert(new[] { "p1.jpg", "p2.png" }, "album.pdf");
@@ -75,7 +84,7 @@ Markdown 流式转换可传 `imageBaseDirectory` 指定相对图片的基准目�
 
 | 类型 | 成员 |
 |---|---|
-| `DocxConverter` / `PptxConverter` / `XlsxConverter` / `TxtConverter` | `Convert(Stream, Stream, ConversionOptions?)`、`ConvertAsync(Stream, Stream, ConversionOptions?, CancellationToken)`、`Convert(string path, string pdfPath, ConversionOptions?)` |
+| `DocxConverter` / `PptxConverter` / `XlsxConverter` / `TxtConverter` / `CsvConverter` / `TsvConverter` / `OdtConverter` / `OdsConverter` / `OdpConverter` | `Convert(Stream, Stream, ConversionOptions?)`、`ConvertAsync(Stream, Stream, ConversionOptions?, CancellationToken)`、`Convert(string path, string pdfPath, ConversionOptions?)` |
 | `MarkdownConverter` | 上述重载 + `imageBaseDirectory` 参数（路径重载自动取源 md 所在目录） |
 | `ImageConverter` | `Convert(Stream, Stream, …)`、`Convert(IReadOnlyList<byte[]>, Stream, …)`、`Convert(string, string, …)`、`Convert(IReadOnlyList<string>, string, …)`，以及流的异步版本 |
 | `ConversionOptions` | `FontDirectories`、`FontFallbacks`、`DefaultFontFamily`、`MaxZipEntries`、`MaxUncompressedEntryBytes`、`MaxTotalUncompressedBytes`、`AcceptRevisions`、`ImageFallback` |
@@ -99,7 +108,8 @@ Markdown 流式转换可传 `imageBaseDirectory` 指定相对图片的基准目�
 - 图片仅支持 JPEG 与 PNG（PNG 限 8-bit 非隔行）；文档类输入中其他位图格式按 `ImageFallback` 处理。
 - 部分低频元素按占位/近似输出（如 PPTX 图表/SmartArt/OLE、XLSX 真实图表、DOCX OMML 公式与批注）；版式与覆盖边界详见仓库 `doc/` 目录。
 - 支持 TTC 字体集合与多词家族名、粗/斜体变体（`Microsoft YaHei`、`Times New Roman`、`Courier New` 等自动匹配），中文字符落到不含 CJK 字形字体时按 `DefaultFontFamily` → `FontFallbacks` → 系统 CJK 字体回退；`SimHei`/`宋体` 等无斜体变体的字体自动按合成斜体（文本矩阵斜切）绘制。
-- 各模块有输入体积与页数保护上限（如 500 页、TXT 50 MB / 20 万行、Markdown 50 MB，图片单张 100 MB）：超限时抛 `ConversionException` 或按上限截断；不建议用于超大文档。
+- CSV/TSV 与 ODF（ODT/ODS/ODP）不新增运行时依赖（CSV/TSV 复用纯文本编码探测，ODF 使用 BCL `ZipArchive` + XML 解析）；ODF 不支持公式、图表/OLE 真实渲染、宏与加密包，ODP 椭圆/自由形状按外接矩形近似，ODT/ODS 处理主文档流。
+- 各模块有输入体积与页数保护上限（如 500 页、TXT/CSV/TSV/Markdown 50 MB、CSV/TSV 20 万行、图片单张 100 MB）：超限时抛 `ConversionException` 或按上限截断；不建议用于超大文档。
 - 暂不提供告警回调（内部按消息去重记录）；不支持的元素按 `ImageFallback` 策略降级。
 
 ## 更多文档

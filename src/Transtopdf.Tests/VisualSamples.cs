@@ -1602,4 +1602,194 @@ internal static class VisualSamples
 
         return new MemoryStream(new UTF8Encoding(false).GetBytes(sb.ToString()));
     }
+
+    /// <summary>CSV 阶段视觉样本 C1：中英混排、引号内逗号与换行、"" 转义、长 URL 强拆、空字段与跨页重复表头。</summary>
+    public static MemoryStream BuildCsv(string sampleId)
+    {
+        if (sampleId != "C1")
+            throw new ArgumentOutOfRangeException(nameof(sampleId), sampleId, "未知 CSV 样本编号。");
+
+        var sb = new StringBuilder();
+        sb.AppendLine("编号,姓名,部门,说明,参考链接");
+        sb.AppendLine("1,张三,研发部,\"含逗号,与\"\"引号\"\"的备注\",https://example.com/docs");
+        sb.AppendLine("2,李四,知识库,\"第一行说明\n第二行说明\",https://example.com/very/long/path/" + new string('a', 180));
+        sb.AppendLine("3,Wang Wu,QA,,https://example.com/qa");
+        for (int i = 4; i <= 48; i++)
+        {
+            string dept = i % 3 == 0 ? "产品部" : "研发部";
+            string note = i % 4 == 0 ? $"第 {i} 条中文说明与 English 混排" : $"记录 {i} 常规说明";
+            sb.AppendLine($"{i},测试用户{i},{dept},{note},https://example.com/record/{i}");
+        }
+        return new MemoryStream(new UTF8Encoding(false).GetBytes(sb.ToString()));
+    }
+
+    /// <summary>TSV 阶段视觉样本 C2：制表符分列，带引号文本按普通字符处理。</summary>
+    public static MemoryStream BuildTsv(string sampleId)
+    {
+        if (sampleId != "C2")
+            throw new ArgumentOutOfRangeException(nameof(sampleId), sampleId, "未知 TSV 样本编号。");
+
+        var sb = new StringBuilder();
+        sb.AppendLine("编号\t姓名\t部门\t说明");
+        sb.AppendLine("1\t\"带引号\"\t研发部\t引号在 TSV 中是普通字符");
+        sb.AppendLine("2\t李四\t知识库\t中英混排 Tab Separated Values");
+        for (int i = 3; i <= 20; i++)
+            sb.AppendLine($"{i}\t用户{i}\t产品部\t第 {i} 行说明用于核对列宽与边框");
+        return new MemoryStream(new UTF8Encoding(false).GetBytes(sb.ToString()));
+    }
+
+    /// <summary>ODT 阶段视觉样本 O1：标题大纲、样式与链接、列表、表格、内联图片、页眉页脚与跨页。</summary>
+    public static MemoryStream BuildOdt(string sampleId)
+    {
+        if (sampleId != "O1")
+            throw new ArgumentOutOfRangeException(nameof(sampleId), sampleId, "未知 ODT 样本编号。");
+
+        const string contentStyles =
+            "<style:style style:name=\"H1\" style:family=\"paragraph\">" +
+            "<style:text-properties fo:font-size=\"18pt\" fo:font-weight=\"bold\" fo:color=\"#1F3864\"/>" +
+            "<style:paragraph-properties fo:margin-bottom=\"0.4cm\"/></style:style>" +
+            "<style:style style:name=\"Em\" style:family=\"text\">" +
+            "<style:text-properties fo:font-size=\"12pt\" fo:font-weight=\"bold\" fo:color=\"#C00000\"/></style:style>" +
+            "<style:style style:name=\"Ctr\" style:family=\"paragraph\">" +
+            "<style:paragraph-properties fo:text-align=\"center\" fo:margin-top=\"0.2cm\"/></style:style>" +
+            "<style:style style:name=\"CellH\" style:family=\"table-cell\">" +
+            "<style:table-cell-properties fo:background-color=\"#E8EEF7\" fo:border=\"0.5pt solid #99AABB\"/>" +
+            "<style:text-properties fo:font-weight=\"bold\"/></style:style>" +
+            "<style:style style:name=\"Cell\" style:family=\"table-cell\">" +
+            "<style:table-cell-properties fo:border=\"0.5pt solid #99AABB\"/></style:style>" +
+            "<style:style style:name=\"Col1\" style:family=\"table-column\">" +
+            "<style:table-column-properties style:column-width=\"3cm\"/></style:style>";
+
+        var body = new StringBuilder();
+        body.Append("<text:h text:style-name=\"H1\" text:outline-level=\"1\">OpenDocument 转换样例</text:h>");
+        body.Append("<text:p>本样例验证 <text:span text:style-name=\"Em\">加粗红字</text:span> 与中英混排 English 正文，" +
+                    "以及 <text:a xlink:href=\"https://example.com\">超链接</text:a>。</text:p>");
+        body.Append("<text:list>" +
+                    "<text:list-item><text:p>列表第一项：标题大纲</text:p></text:list-item>" +
+                    "<text:list-item><text:p>列表第二项：表格与图片</text:p></text:list-item>" +
+                    "<text:list-item><text:p>列表第三项：页眉页脚与页码</text:p></text:list-item></text:list>");
+        body.Append("<table:table table:name=\"能力表\">" +
+                    "<table:table-column table:style-name=\"Col1\" table:number-columns-repeated=\"3\"/>" +
+                    "<table:table-header-rows><table:table-row>" +
+                    "<table:table-cell table:style-name=\"CellH\"><text:p>格式</text:p></table:table-cell>" +
+                    "<table:table-cell table:style-name=\"CellH\"><text:p>状态</text:p></table:table-cell>" +
+                    "<table:table-cell table:style-name=\"CellH\"><text:p>备注</text:p></table:table-cell>" +
+                    "</table:table-row></table:table-header-rows>" +
+                    "<table:table-row>" +
+                    "<table:table-cell table:style-name=\"Cell\"><text:p>ODT</text:p></table:table-cell>" +
+                    "<table:table-cell table:style-name=\"Cell\"><text:p>已完成</text:p></table:table-cell>" +
+                    "<table:table-cell table:style-name=\"Cell\"><text:p>文字处理</text:p></table:table-cell></table:table-row>" +
+                    "<table:table-row>" +
+                    "<table:table-cell table:style-name=\"Cell\"><text:p>ODS</text:p></table:table-cell>" +
+                    "<table:table-cell table:style-name=\"Cell\"><text:p>已完成</text:p></table:table-cell>" +
+                    "<table:table-cell table:style-name=\"Cell\"><text:p>电子表格</text:p></table:table-cell></table:table-row>" +
+                    "</table:table>");
+        body.Append("<text:p text:style-name=\"Ctr\">内联插图<draw:frame svg:width=\"4cm\" svg:height=\"2cm\">" +
+                    "<draw:image xlink:href=\"Pictures/sample.png\"/></draw:frame></text:p>");
+        for (int i = 1; i <= 45; i++)
+            body.Append($"<text:p>正文段落 {i}：用于验证 ODT 自动分页、页眉页脚与页码字段连续性。</text:p>");
+
+        const string stylesXml =
+            "<style:master-page style:name=\"Standard\" style:page-layout-name=\"pm1\">" +
+            "<style:header><text:p>Transtopdf · ODT 视觉基线</text:p></style:header>" +
+            "<style:footer><text:p text:style-name=\"FC\">第 <text:page-number/> 页 / 共 <text:page-count/> 页</text:p></style:footer>" +
+            "</style:master-page>";
+        const string stylesAuto =
+            "<style:style style:name=\"FC\" style:family=\"paragraph\">" +
+            "<style:paragraph-properties fo:text-align=\"center\"/></style:style>";
+
+        return RawOdf.Build("application/vnd.oasis.opendocument.text",
+            RawOdf.WrapContent("<office:text>" + body + "</office:text>", contentStyles),
+            RawOdf.WrapStyles(automaticStyles: RawOdf.A4PageLayout + stylesAuto, masterStyles: stylesXml),
+            new Dictionary<string, byte[]> { ["Pictures/sample.png"] = ImageConversionTests.MakeRgbPng(48, 24) });
+    }
+
+    /// <summary>ODS 阶段视觉样本 O2：列宽自动分配、单元格样式与数字类型、合并单元格与跨页重复表头。</summary>
+    public static MemoryStream BuildOds(string sampleId)
+    {
+        if (sampleId != "O2")
+            throw new ArgumentOutOfRangeException(nameof(sampleId), sampleId, "未知 ODS 样本编号。");
+
+        const string auto =
+            "<style:style style:name=\"ceH\" style:family=\"table-cell\">" +
+            "<style:table-cell-properties fo:background-color=\"#DCE6F5\" fo:border=\"0.5pt solid #7F9DB9\"/>" +
+            "<style:text-properties fo:font-weight=\"bold\" fo:text-align=\"center\"/></style:style>" +
+            "<style:style style:name=\"ce\" style:family=\"table-cell\">" +
+            "<style:table-cell-properties fo:border=\"0.5pt solid #B0BEC8\"/></style:style>" +
+            "<style:style style:name=\"ceNum\" style:family=\"table-cell\">" +
+            "<style:table-cell-properties fo:border=\"0.5pt solid #B0BEC8\"/>" +
+            "<style:paragraph-properties fo:text-align=\"end\"/></style:style>";
+
+        var sheet = new StringBuilder("<office:spreadsheet><table:table table:name=\"销售明细\" table:header-rows=\"repeat\">" +
+                                      "<table:table-column table:number-columns-repeated=\"4\"/>" +
+                                      "<table:table-header-rows><table:table-row>" +
+                                      "<table:table-cell table:style-name=\"ceH\"><text:p>编号</text:p></table:table-cell>" +
+                                      "<table:table-cell table:style-name=\"ceH\"><text:p>品名</text:p></table:table-cell>" +
+                                      "<table:table-cell table:style-name=\"ceH\"><text:p>金额</text:p></table:table-cell>" +
+                                      "<table:table-cell table:style-name=\"ceH\"><text:p>占比</text:p></table:table-cell>" +
+                                      "</table:table-row></table:table-header-rows>");
+        for (int i = 1; i <= 45; i++)
+        {
+            sheet.Append("<table:table-row>" +
+                         $"<table:table-cell table:style-name=\"ce\"><text:p>{i}</text:p></table:table-cell>" +
+                         $"<table:table-cell table:style-name=\"ce\"><text:p>商品 {i} 中文 English</text:p></table:table-cell>" +
+                         $"<table:table-cell table:style-name=\"ceNum\" office:value-type=\"float\" office:value=\"{i * 12.5}\"/>" +
+                         $"<table:table-cell table:style-name=\"ceNum\" office:value-type=\"percentage\" office:value=\"{(i % 10) / 10.0}\"/>" +
+                         "</table:table-row>");
+        }
+        sheet.Append("</table:table></office:spreadsheet>");
+
+        return RawOdf.Build("application/vnd.oasis.opendocument.spreadsheet",
+            RawOdf.WrapContent(sheet.ToString()),
+            RawOdf.WrapStyles(automaticStyles: RawOdf.A4PageLayout + auto));
+    }
+
+    /// <summary>ODP 阶段视觉样本 O3：两张 28×21cm 幻灯片、母版背景、标题/文本框/矩形/图片/链接。</summary>
+    public static MemoryStream BuildOdp(string sampleId)
+    {
+        if (sampleId != "O3")
+            throw new ArgumentOutOfRangeException(nameof(sampleId), sampleId, "未知 ODP 样本编号。");
+
+        const string styles =
+            "<style:page-layout style:name=\"pm1\">" +
+            "<style:page-layout-properties fo:page-width=\"28cm\" fo:page-height=\"21cm\"/>" +
+            "</style:page-layout>" +
+            "<style:style style:name=\"dp1\" style:family=\"drawing-page\">" +
+            "<style:drawing-page-properties draw:fill=\"solid\" draw:fill-color=\"#F4F7FC\"/></style:style>" +
+            "<style:style style:name=\"grTitle\" style:family=\"graphic\">" +
+            "<style:graphic-properties draw:fill=\"solid\" draw:fill-color=\"#1F3864\"/>" +
+            "<style:text-properties fo:font-size=\"22pt\" fo:font-weight=\"bold\" fo:color=\"#FFFFFF\"/>" +
+            "<style:paragraph-properties fo:text-align=\"center\"/></style:style>" +
+            "<style:style style:name=\"grBox\" style:family=\"graphic\">" +
+            "<style:graphic-properties draw:fill=\"solid\" draw:fill-color=\"#FFFFFF\" " +
+            "svg:stroke-color=\"#7F9DB9\" svg:stroke-width=\"0.75pt\"/>" +
+            "<style:text-properties fo:font-size=\"14pt\"/></style:style>";
+
+        const string body =
+            "<office:presentation>" +
+            "<draw:page draw:name=\"第1页\">" +
+            "<draw:rect svg:x=\"1.5cm\" svg:y=\"1.2cm\" svg:width=\"25cm\" svg:height=\"2.4cm\" draw:style-name=\"grTitle\">" +
+            "<text:p>Transtopdf · ODP 视觉样例</text:p></draw:rect>" +
+            "<draw:frame svg:x=\"1.5cm\" svg:y=\"4.5cm\" svg:width=\"14cm\" svg:height=\"9cm\" draw:style-name=\"grBox\">" +
+            "<draw:text-box><text:p>第一页正文：标题、文本框与中文 English 混排。</text:p>" +
+            "<text:p><text:a xlink:href=\"https://example.com\">项目主页链接</text:a></text:p>" +
+            "<text:p>验证母版背景、形状填充与超链接注释。</text:p></draw:text-box></draw:frame>" +
+            "<draw:frame svg:x=\"17cm\" svg:y=\"5cm\" svg:width=\"9cm\" svg:height=\"7cm\">" +
+            "<draw:image xlink:href=\"Pictures/odp.png\"/></draw:frame>" +
+            "</draw:page>" +
+            "<draw:page draw:name=\"第2页\">" +
+            "<draw:frame svg:x=\"2cm\" svg:y=\"2cm\" svg:width=\"24cm\" svg:height=\"2cm\" draw:style-name=\"grBox\">" +
+            "<draw:text-box><text:p>第二页：形状与跨页一致性</text:p></draw:text-box></draw:frame>" +
+            "<draw:rect svg:x=\"2cm\" svg:y=\"6cm\" svg:width=\"10cm\" svg:height=\"6cm\" draw:style-name=\"grBox\">" +
+            "<text:p>左矩形</text:p></draw:rect>" +
+            "<draw:rect svg:x=\"15cm\" svg:y=\"6cm\" svg:width=\"10cm\" svg:height=\"6cm\" draw:style-name=\"grBox\">" +
+            "<text:p>右矩形</text:p></draw:rect>" +
+            "</draw:page></office:presentation>";
+
+        return RawOdf.Build("application/vnd.oasis.opendocument.presentation",
+            RawOdf.WrapContent(body),
+            RawOdf.WrapStyles(automaticStyles: styles,
+                masterStyles: "<style:master-page style:name=\"Default\" style:page-layout-name=\"pm1\" draw:style-name=\"dp1\"/>"),
+            new Dictionary<string, byte[]> { ["Pictures/odp.png"] = ImageConversionTests.MakeRgbPng(120, 80) });
+    }
 }
