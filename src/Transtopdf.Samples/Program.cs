@@ -5,7 +5,7 @@ using Transtopdf.Core;
 namespace Transtopdf.Samples;
 
 /// <summary>
-/// 手工验证命令行：把示例原始文件（docx/pptx/xlsx/txt/md/jpg/png）转为 PDF，便于人工比对版式。
+/// 手工验证命令行：把示例原始文件（docx/pptx/xlsx/txt/md/csv/tsv/odt/ods/odp/jpg/png）转为 PDF，便于人工比对版式。
 /// 只做参数解析与按扩展名分派，不包含任何转换逻辑（全部走主包公开 API）。
 /// </summary>
 internal static class Program
@@ -56,7 +56,7 @@ internal static class Program
               --help                             显示本帮助
 
             支持的输入：
-              .docx  .pptx  .xlsx  .txt  .md / .markdown  .jpg / .jpeg / .png
+              .docx  .pptx  .xlsx  .txt  .md / .markdown  .csv  .tsv  .odt  .ods  .odp  .jpg / .jpeg / .png
 
             示例：
               dotnet run --project src/Transtopdf.Samples -c Release -- convert tests/samples/docx/S1-中文排版与字体.docx scripts/tmp/S1.pdf
@@ -125,13 +125,29 @@ internal static class Program
             case ".markdown":
                 MarkdownConverter.Convert(single, outputPath);
                 break;
+            case ".csv":
+                CsvConverter.Convert(single, outputPath);
+                break;
+            case ".tsv":
+                TsvConverter.Convert(single, outputPath);
+                break;
+            case ".odt":
+                OdtConverter.Convert(single, outputPath);
+                break;
+            case ".ods":
+                OdsConverter.Convert(single, outputPath);
+                break;
+            case ".odp":
+                OdpConverter.Convert(single, outputPath);
+                break;
             case ".jpg":
             case ".jpeg":
             case ".png":
                 ImageConverter.Convert(single, outputPath);
                 break;
             default:
-                Console.Error.WriteLine($"不支持的输入类型：{ext}（支持 .docx/.pptx/.xlsx/.txt/.md/.jpg/.jpeg/.png）");
+                Console.Error.WriteLine(
+                    $"不支持的输入类型：{ext}（支持 .docx/.pptx/.xlsx/.txt/.md/.csv/.tsv/.odt/.ods/.odp/.jpg/.jpeg/.png）");
                 return 1;
         }
 
@@ -215,6 +231,21 @@ internal static class Program
             case ".markdown":
                 MarkdownConverter.Convert(input, output);
                 break;
+            case ".csv":
+                CsvConverter.Convert(input, output);
+                break;
+            case ".tsv":
+                TsvConverter.Convert(input, output);
+                break;
+            case ".odt":
+                OdtConverter.Convert(input, output);
+                break;
+            case ".ods":
+                OdsConverter.Convert(input, output);
+                break;
+            case ".odp":
+                OdpConverter.Convert(input, output);
+                break;
             case ".jpg":
             case ".jpeg":
             case ".png":
@@ -232,7 +263,9 @@ internal static class Program
     }
 
     private static bool IsSupported(string ext) =>
-        ext is ".docx" or ".pptx" or ".xlsx" or ".txt" or ".md" or ".markdown" or ".jpg" or ".jpeg" or ".png";
+        ext is ".docx" or ".pptx" or ".xlsx" or ".txt" or ".md" or ".markdown"
+            or ".csv" or ".tsv" or ".odt" or ".ods" or ".odp"
+            or ".jpg" or ".jpeg" or ".png";
 
     private static void EnsureExists(string[] inputs)
     {
