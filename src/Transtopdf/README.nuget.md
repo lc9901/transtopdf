@@ -7,7 +7,7 @@
 - 运行时依赖：`DocumentFormat.OpenXml`（MIT）、`HarfBuzzSharp`（MIT）、`System.Text.Encoding.CodePages`（MIT）
 - 许可：MIT · 源码与示例：<https://github.com/lc9901/transtopdf>
 
-> 当前为预览版（`0.1.0-preview.*`），接口与版式细节可能随版本调整。
+> 当前为预览版（`0.2.0-preview`），接口与版式细节可能随版本调整。
 
 ## 安装
 
@@ -19,7 +19,7 @@ dotnet add package Transtopdf
 
 | 输入 | 转换器 | 说明 |
 |---|---|---|
-| `.docx` | `DocxConverter` | 样式与字体、编号列表、表格（合并/跨页表头/行拆分）、分节与页面、页眉页脚、图片、超链接与书签、文本框与浮动对象、脚注尾注、等宽分栏、文字环绕、文档网格、CFF/OTF 字体 |
+| `.docx` | `DocxConverter` | 样式与字体（含主题字体、CJK 回退与合成斜体）、编号列表、表格（合并/跨页表头/行拆分）、分节与页面、页眉页脚、图片、超链接与书签、PDF 书签大纲（Outlines）、目录域求值与制表位前导符、文本框与浮动对象、脚注尾注、等宽分栏、文字环绕、文档网格与行距/段距对齐、CFF/OTF 字体 |
 | `.pptx` | `PptxConverter` | 幻灯片尺寸与顺序、主题色/主题字体、母版与版式继承、项目符号、表格、组合、图片、超链接、背景 |
 | `.xlsx` | `XlsxConverter` | 网格/样式/合并单元格、数字格式（日期/货币/百分比/科学计数等）、打印区域与打印标题、分页符、页眉页脚、图片、条件格式（`cellIs`/`colorScale`） |
 | `.txt` | `TxtConverter` | 编码探测（UTF-8/UTF-16/UTF-32/GB18030）、换页符、制表位、中英折行、自动分页 |
