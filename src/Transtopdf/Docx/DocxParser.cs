@@ -615,6 +615,10 @@ internal static partial class DocxParser
         return new PdfColor(r, g, b);
     }
 
+    /// <summary>OOXML 布尔属性（ST_OnOff）：1/true/on 为真，0/false/off 为假。</summary>
+    private static bool IsOnOff(string value)
+        => value.Trim().ToLowerInvariant() is "1" or "true" or "on";
+
     internal static void ApplyParagraphXml(ParagraphProperties target, XElement pPr)
     {
         target.StyleId = Attr(pPr.Element(W + "pStyle"), "val") ?? target.StyleId;
@@ -642,6 +646,16 @@ internal static partial class DocxParser
         {
             if (Attr(spacing, "before") is { } before) target.SpaceBefore = TwipsToPt(before);
             if (Attr(spacing, "after") is { } after) target.SpaceAfter = TwipsToPt(after);
+            // 自动段距（HTML 粘贴段落 Normal (Web) 常见）与以行为单位的段距：
+            // beforeAutospacing/afterAutospacing 为 0 时需显式覆盖样式继承来的自动段距，故保留 null/true/false 三态。
+            if (Attr(spacing, "beforeAutospacing") is { } beforeAuto) target.SpaceBeforeAuto = IsOnOff(beforeAuto);
+            if (Attr(spacing, "afterAutospacing") is { } afterAuto) target.SpaceAfterAuto = IsOnOff(afterAuto);
+            if (Attr(spacing, "beforeLines") is { } beforeLines &&
+                double.TryParse(beforeLines, NumberStyles.Float, Inv, out double beforeLineVal))
+                target.SpaceBeforeLines = beforeLineVal;
+            if (Attr(spacing, "afterLines") is { } afterLines &&
+                double.TryParse(afterLines, NumberStyles.Float, Inv, out double afterLineVal))
+                target.SpaceAfterLines = afterLineVal;
             string? line = Attr(spacing, "line");
             string? lineRule = Attr(spacing, "lineRule");
             if (line is not null && double.TryParse(line, NumberStyles.Float, Inv, out double lineVal))

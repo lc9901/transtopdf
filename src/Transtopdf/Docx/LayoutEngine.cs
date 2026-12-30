@@ -130,19 +130,48 @@ internal sealed partial class LayoutEngine
             ReportColumnLimitations(section, _columns.Count);
             ReportDocGridLimitations(section);
             _columnIndex = 0;
-            NewPage(section, s, pageNumber);
+            NewPage(section, s, pageNumber, firstPageOfSection: true);
 
-            double y = section.MarginTop;
+            double y = CurrentPage.ContentTop;
             double contentBottom = section.PageHeight - section.MarginBottom;
 
-            foreach (var block in section.Blocks)
+            // 段距折叠：自动段距与相邻段落显式段距相接时，仅保留显式一侧（WPS 实测：正文—标题之间不计自动段距）
+            var resolvedCache = new Dictionary<ParagraphNode, ResolvedParagraph>();
+            ResolvedParagraph ResolveCached(ParagraphNode node)
             {
+                if (!resolvedCache.TryGetValue(node, out var cached))
+                {
+                    cached = _styles.ResolveParagraph(node);
+                    resolvedCache[node] = cached;
+                }
+                return cached;
+            }
+
+            for (int blockIndex = 0; blockIndex < section.Blocks.Count; blockIndex++)
+            {
+                BlockNode block = section.Blocks[blockIndex];
                 // 每块开始前取当前栏几何：上一块可能已在内部发生换栏/换页
                 var (columnLeft, columnWidth) = CurrentColumn;
                 switch (block)
                 {
                     case ParagraphNode paragraph:
-                        y = LayoutParagraph(paragraph, columnLeft, columnWidth, y, contentBottom, section);
+                        var currentResolved = ResolveCached(paragraph);
+                        bool suppressBefore = false;
+                        bool suppressAfter = false;
+                        if (currentResolved.SpaceBeforeIsAuto && blockIndex > 0 &&
+                            section.Blocks[blockIndex - 1] is ParagraphNode previousParagraph)
+                        {
+                            var previousResolved = ResolveCached(previousParagraph);
+                            suppressBefore = !previousResolved.SpaceAfterIsAuto && previousResolved.SpaceAfter > 0.01;
+                        }
+                        if (currentResolved.SpaceAfterIsAuto && blockIndex + 1 < section.Blocks.Count &&
+                            section.Blocks[blockIndex + 1] is ParagraphNode nextParagraph)
+                        {
+                            var nextResolved = ResolveCached(nextParagraph);
+                            suppressAfter = !nextResolved.SpaceBeforeIsAuto && nextResolved.SpaceBefore > 0.01;
+                        }
+                        y = LayoutParagraph(paragraph, columnLeft, columnWidth, y, contentBottom, section,
+                            suppressSpaceBefore: suppressBefore, suppressSpaceAfter: suppressAfter);
                         break;
                     case TableNode table:
                         y = LayoutTable(table, columnLeft, columnWidth, y, contentBottom, section);
@@ -170,7 +199,7 @@ internal sealed partial class LayoutEngine
         }
     }
 
-    private void NewPage(SectionModel section, int sectionIndex, int pageNumber)
+    private void NewPage(SectionModel section, int sectionIndex, int pageNumber, bool firstPageOfSection = false)
     {
         double contentLeft = section.MarginLeft + section.Gutter;
         double contentWidth = Math.Max(20, section.PageWidth - section.MarginLeft - section.MarginRight);
@@ -180,6 +209,8 @@ internal sealed partial class LayoutEngine
         _pageNumbers.Add(pageNumber);
         _currentPageIndex = _pages.Count - 1;
         _currentPageNumber = pageNumber;
+        // 页眉高于上边距时（WPS/Word 行为）正文整体下移到页眉底部之下
+        _pages[^1].ContentTop = MeasureHeaderPushedTop(section, pageNumber, firstPageOfSection);
     }
 
     /// <summary>当前排布区域的栏边界：多栏节为所在栏，单栏节/尾注页/页眉页脚为整个内容区。</summary>
@@ -297,6 +328,10 @@ internal sealed partial class LayoutEngine
         return font;
     }
 
+    /// <summary>run 默认（东亚脚本）字体的升部/降部比例，用于行内基线定位与图片行网格吸附。</summary>
+    private (double Ascent, double Descent) GetRunMetrics(ResolvedRun run)
+        => _fonts.GetVerticalMetrics(GetFont(run, eastAsian: true));
+
     // ---------------- 原子片段与行切分 ----------------
 
     /// <summary>同一次超链接展开共享的目标对象，用于把跨多个片段的矩形合并为一个链接注释。</summary>
@@ -355,7 +390,12 @@ internal sealed partial class LayoutEngine
         public double Width;
         public double Height;
         public double MaxFontSize;
+        /// <summary>行内主导字体（最大字号片段）的升部/降部比例，用于网格行高下的基线定位。</summary>
+        public double AscentRatio = 0.86;
+        public double DescentRatio = 0.14;
         public bool HasImage;
+        /// <summary>行内含内联文本框：保持其自然行高、不参与网格吸附（与图片行区分，1.5/1.9 既有约定）。</summary>
+        public bool HasTextBox;
         public bool IsParagraphEnd;
         public bool PageBreakAfter;
         /// <summary>该行结束后应切换到下一栏（w:br type="column"）。</summary>
@@ -700,6 +740,42 @@ internal sealed partial class LayoutEngine
             double x = 0;
             double lineHeight = 0;
             double maxFontSize = _paragraph.DefaultRun.FontSize;
+            var defaultMetrics = _owner.GetRunMetrics(_paragraph.DefaultRun);
+            // 基线度量取「行内主导字体」：有东亚字符时按字号最大的东亚片段字体（宋体/黑体等，
+            // WPS 实测 22pt 目录条目按宋体 0.8594/0.1406 定基线，而非行内数字的 Arial/Times）；
+            // 纯西文行按字号最大的西文片段字体；空行回落默认 run 的字体。
+            double bestSize = 0, bestAscent = defaultMetrics.Ascent, bestDescent = defaultMetrics.Descent;
+            double cjkBestSize = 0, cjkAscent = defaultMetrics.Ascent, cjkDescent = defaultMetrics.Descent;
+            bool hasCjk = false;
+
+            void TrackMetrics(AtomicPiece piece, double pieceFontSize)
+            {
+                if (piece.Font is null) return;
+                var metrics = _owner._fonts.GetVerticalMetrics(piece.Font);
+                bool cjk = false;
+                for (int i = 0; i < piece.Text.Length; i++)
+                {
+                    if (TextScript.IsEastAsian(piece.Text[i])) { cjk = true; break; }
+                }
+                if (cjk)
+                {
+                    hasCjk = true;
+                    if (cjkBestSize <= 0 || pieceFontSize > cjkBestSize + 1e-6 ||
+                        (Math.Abs(pieceFontSize - cjkBestSize) <= 1e-6 && metrics.Ascent > cjkAscent + 1e-6))
+                    {
+                        cjkBestSize = pieceFontSize;
+                        cjkAscent = metrics.Ascent;
+                        cjkDescent = metrics.Descent;
+                    }
+                }
+                else if (bestSize <= 0 || pieceFontSize > bestSize + 1e-6 ||
+                    (Math.Abs(pieceFontSize - bestSize) <= 1e-6 && metrics.Ascent > bestAscent + 1e-6))
+                {
+                    bestSize = pieceFontSize;
+                    bestAscent = metrics.Ascent;
+                    bestDescent = metrics.Descent;
+                }
+            }
 
             LayoutLine Finish(bool pageBreakAfter = false, bool columnBreakAfter = false)
             {
@@ -710,6 +786,8 @@ internal sealed partial class LayoutEngine
                     ? lineHeight
                     : _paragraph.DefaultRun.FontSize * 1.2 * LineHeightMultiplier(_paragraph);
                 line.MaxFontSize = maxFontSize;
+                line.AscentRatio = hasCjk ? cjkAscent : bestSize > 0 ? bestAscent : defaultMetrics.Ascent;
+                line.DescentRatio = hasCjk ? cjkDescent : bestSize > 0 ? bestDescent : defaultMetrics.Descent;
                 line.PageBreakAfter = pageBreakAfter;
                 line.ColumnBreakAfter = columnBreakAfter;
                 if (_index >= _pieces.Count) Finished = true;
@@ -762,7 +840,8 @@ internal sealed partial class LayoutEngine
                     x = contentStart;
                     double tabRunSize = RunDrawSize(piece.Run);
                     lineHeight = Math.Max(lineHeight, tabRunSize * 1.2 * LineHeightMultiplier(_paragraph));
-                    maxFontSize = Math.Max(maxFontSize, tabRunSize);
+                    if (tabRunSize > maxFontSize + 1e-6)
+                        maxFontSize = tabRunSize;
                     _index++;
                     continue;
                 }
@@ -788,7 +867,28 @@ internal sealed partial class LayoutEngine
                 }
                 // 允许 0.5pt 容差：制表位常恰好落在版心右边界（如目录右对齐制表位）
                 if (!piece.IsSpace && piece.Bookmark is null && x + pieceWidth > limit + 0.5 && line.Items.Count > 0)
+                {
+                    // 行尾标点悬挂（WPS/Word「允许标点溢出边界」）：逗号/句号等收尾标点可挂在版心右边界外，
+                    // 只要其起点仍在版心内，就放入本行并立即结束该行。WPS 实测：35 字行末的「。」起点 x=498、
+                    // 墨迹到 502.26（版心右界 505.28），按全角步进 12 计算会误判为换行。
+                    bool hanging = x <= limit + 0.5 && IsHangingPunctuation(piece.Text);
+                    if (!hanging) return Finish();
+                    line.Items.Add((x, piece));
+                    x += pieceWidth;
+                    double hangingSize = RunDrawSize(piece.Run);
+                    double hangingHeight = piece.ImageHeight > 0
+                        ? piece.ImageHeight
+                        : piece.TextBox is not null
+                            ? piece.TextBoxHeight
+                            : hangingSize * 1.2 * LineHeightMultiplier(_paragraph);
+                    lineHeight = Math.Max(lineHeight, hangingHeight);
+                    if (hangingSize > maxFontSize + 1e-6) maxFontSize = hangingSize;
+                    TrackMetrics(piece, hangingSize);
+                    line.HasImage |= piece.Image is not null;
+                    line.HasTextBox |= piece.TextBox is not null;
+                    _index++;
                     return Finish();
+                }
 
                 line.Items.Add((x, piece));
                 x += pieceWidth;
@@ -799,8 +899,12 @@ internal sealed partial class LayoutEngine
                         ? piece.TextBoxHeight
                         : RunDrawSize(piece.Run) * 1.2 * LineHeightMultiplier(_paragraph);
                 lineHeight = Math.Max(lineHeight, pieceHeight);
-                maxFontSize = Math.Max(maxFontSize, RunDrawSize(piece.Run));
-                line.HasImage |= piece.Image is not null || piece.TextBox is not null;
+                double pieceFontSize = RunDrawSize(piece.Run);
+                if (pieceFontSize > maxFontSize + 1e-6)
+                    maxFontSize = pieceFontSize;
+                TrackMetrics(piece, pieceFontSize);
+                line.HasImage |= piece.Image is not null;
+                line.HasTextBox |= piece.TextBox is not null;
                 _index++;
             }
 
@@ -900,9 +1004,16 @@ internal sealed partial class LayoutEngine
         double topY,
         double contentBottom,
         SectionModel section,
-        bool allowPageBreak = true)
+        bool allowPageBreak = true,
+        bool suppressSpaceBefore = false,
+        bool suppressSpaceAfter = false,
+        bool inTableCell = false)
     {
         var resolved = _styles.ResolveParagraph(paragraph);
+        // 自动段距（beforeAutospacing/afterAutospacing）与相邻带显式段距的段落相接时不计入：
+        // WPS 实测正文(自动 7pt) 与标题(显式 before=17/after=16.5) 相邻时只保留标题一侧的段距。
+        double effectiveSpaceBefore = suppressSpaceBefore ? 0 : resolved.SpaceBefore;
+        double effectiveSpaceAfter = suppressSpaceAfter ? 0 : resolved.SpaceAfter;
         string? prefix = resolved.Numbering is not null ? _numbering.Format(resolved.Numbering) : null;
         double leftIndent = resolved.LeftIndent;
         double avail = Math.Max(20, contentWidth - leftIndent - resolved.RightIndent);
@@ -923,32 +1034,38 @@ internal sealed partial class LayoutEngine
             if (trimmedTitle.Length > 0) outlineTitle = trimmedTitle;
         }
         double maxImageHeight = Math.Max(40, section.PageHeight - section.MarginTop - section.MarginBottom);
-        // 行网格吸附仅作用于正文主流程：表格单元格、文本框、页眉页脚与注区内部不吸附
-        bool gridActive = DocGridActive(resolved, section, allowPageBreak);
+        // 行网格吸附仅作用于正文主流程与正文表格单元格：文本框、页眉页脚与注区内部不吸附
+        bool gridActive = allowPageBreak
+            ? DocGridActive(resolved, section, allowPageBreak)
+            : inTableCell && TableGridActive(section, resolved);
 
-        if (allowPageBreak && resolved.PageBreakBefore && topY > section.MarginTop + 0.1)
+        bool movedToFreshArea = false;
+        if (allowPageBreak && resolved.PageBreakBefore && topY > CurrentPage.ContentTop + 0.1)
         {
             ForceNewPage();
             (contentLeft, contentWidth) = CurrentColumn;
             avail = Math.Max(20, contentWidth - leftIndent - resolved.RightIndent);
-            topY = section.MarginTop;
+            topY = CurrentPage.ContentTop;
+            movedToFreshArea = true;
         }
-        else if (allowPageBreak && resolved.KeepLines && topY > section.MarginTop + 0.1)
+        else if (allowPageBreak && resolved.KeepLines && topY > CurrentPage.ContentTop + 0.1)
         {
             // 整段保持：按满宽估算整段高度（含段前段后），当前区域剩余高度不足时换到下一栏/页；
             // 段落本身高于整栏时按普通换行处理
             var fullWidthLines = SplitLines(pieces, resolved, avail, maxImageHeight);
             double totalHeight = fullWidthLines.Sum(l => ResolveLineHeight(l, resolved, section, gridActive))
-                + resolved.SpaceBefore + resolved.SpaceAfter;
+                + effectiveSpaceBefore + effectiveSpaceAfter;
             if (topY + totalHeight > contentBottom)
             {
                 AdvanceFlow(out contentLeft, out contentWidth);
                 avail = Math.Max(20, contentWidth - leftIndent - resolved.RightIndent);
-                topY = section.MarginTop;
+                topY = CurrentPage.ContentTop;
+                movedToFreshArea = true;
             }
         }
 
-        topY += resolved.SpaceBefore;
+        // 整段被推到新页/新栏顶部时不计段前距（WPS 实测：自动分页后的段前距在页顶丢弃）
+        if (!movedToFreshArea) topY += effectiveSpaceBefore;
         var breaker = new ParagraphLineBreaker(this, pieces, resolved, avail, maxImageHeight);
         double estimateHeight = EstimateLineHeight(resolved, section, gridActive);
         int lineIndex = 0;
@@ -991,7 +1108,7 @@ internal sealed partial class LayoutEngine
                     ForceNewPage();
                     (contentLeft, contentWidth) = CurrentColumn;
                 }
-                topY = section.MarginTop;
+                topY = CurrentPage.ContentTop;
                 if (!hasFollowingLine) return topY;
                 lineIndex++;
                 continue;
@@ -1009,11 +1126,11 @@ internal sealed partial class LayoutEngine
                     _warnings.Add("内容超出当前可用区域（表格单元格或文本框），已截断。");
                     return contentBottom;
                 }
-                if (topY > section.MarginTop + 0.1)
+                if (topY > CurrentPage.ContentTop + 0.1)
                 {
                     // 纵向溢出：多栏节先换到同页下一栏，末栏排满才换页；新栏/新页按满栏宽落位
                     AdvanceFlow(out contentLeft, out contentWidth);
-                    topY = section.MarginTop;
+                    topY = CurrentPage.ContentTop;
                     addedNotes = MeasureAddedNoteHeight(line);
                     bandLeft = contentLeft;
                     bandWidth = contentWidth;
@@ -1042,7 +1159,8 @@ internal sealed partial class LayoutEngine
                     resolved.OutlineLevel));
             }
 
-            DrawLine(line, lineX + alignmentOffset, topY, lineHeight, section);
+            double baselineOffset = ResolveBaselineOffset(line, resolved, section, lineHeight, gridActive);
+            DrawLine(line, lineX + alignmentOffset, topY, lineHeight, section, baselineOffset);
             topY += lineHeight;
             lineIndex++;
 
@@ -1050,7 +1168,7 @@ internal sealed partial class LayoutEngine
             if (allowPageBreak && line.ColumnBreakAfter)
             {
                 AdvanceFlow(out contentLeft, out contentWidth);
-                topY = section.MarginTop;
+                topY = CurrentPage.ContentTop;
                 if (!hasFollowingLine) return topY;
                 continue;
             }
@@ -1058,12 +1176,12 @@ internal sealed partial class LayoutEngine
             {
                 ForceNewPage();
                 (contentLeft, contentWidth) = CurrentColumn;
-                topY = section.MarginTop;
+                topY = CurrentPage.ContentTop;
                 if (!hasFollowingLine) return topY;
             }
         }
 
-        return topY + resolved.SpaceAfter;
+        return topY + effectiveSpaceAfter;
     }
 
     /// <summary>
@@ -1075,12 +1193,16 @@ internal sealed partial class LayoutEngine
         => allowPageBreak && !_suppressWrap && !_renderingNotes && section.HasLineGrid && resolved.SnapToGrid;
 
     /// <summary>
-    /// 把自动行高向上取整为行网格间距 linePitch 的整数倍（最小 1 格）；
-    /// 含图片/文本框的行保持自然高度，避免把嵌入对象的尺寸撑到网格倍数。
+    /// 表格单元格是否参与行网格：WPS 实测 11pt 1.5 倍行距单元格行高 23.9pt（=1.5×15.6 网格 + 边框），
+    /// 说明正文表格单元格与正文一样吸附文档网格；页眉页脚（_suppressWrap）、文本框与注区不吸附。
     /// </summary>
-    private static double SnapAutoLineHeight(double height, SectionModel section, bool gridActive, bool hasImage = false)
+    private bool TableGridActive(SectionModel? section, ResolvedParagraph resolved)
+        => section is not null && !_suppressWrap && !_renderingNotes && section.HasLineGrid && resolved.SnapToGrid;
+
+    /// <summary>把自动行高向上取整为行网格间距 linePitch 的整数倍（最小 1 格）。</summary>
+    private static double SnapAutoLineHeight(double height, SectionModel section, bool gridActive)
     {
-        if (!gridActive || hasImage) return height;
+        if (!gridActive) return height;
         double pitch = section.DocGridLinePitch;
         if (pitch <= 0.5) return height;
         if (height <= pitch + 1e-6) return pitch;
@@ -1088,32 +1210,114 @@ internal sealed partial class LayoutEngine
     }
 
     /// <summary>
-    /// 按段落行距规则给出实际行高：exact 用固定磅值，atLeast 取自然行高与磅值之大者（两者均不吸附网格），
-    /// auto 行距在网格生效时吸附到 linePitch 的整数倍。
+    /// 文档行网格下的「单倍行高」基准：自然行高（1.2em）向上吸附到 linePitch 整数倍
+    /// （WPS 实测：22pt TOC 单倍行高为 2 格 31.2pt，12pt 正文为 1 格 15.6pt）。
+    /// </summary>
+    private static double GridSingleLineHeight(double fontSize, SectionModel section)
+    {
+        double pitch = section.DocGridLinePitch;
+        if (pitch <= 0.5) return fontSize * 1.2;
+        return SnapAutoLineHeight(fontSize * 1.2, section, true);
+    }
+
+    /// <summary>
+    /// 按段落行距规则给出实际行高：exact 用固定磅值；atLeast 取自然行高与磅值之大者（网格生效时再向上吸附）；
+    /// auto 行距在网格生效时：单倍 = 自然行高向上吸附到 linePitch 整数倍，多倍 = 倍数 × linePitch
+    /// （WPS 实测：12pt 1.5 倍行距 23.4pt，22pt 2.4 倍标题 37.44pt）；
+    /// 含图片的行按「图片高 + 字体降部」向上吸附到 linePitch 整数倍（WPS 实测 171.05pt 图片占 12 格 187.2pt、
+    /// 303pt 图片占 20 格 312pt，图片在行内上下居中）。
     /// </summary>
     private static double ResolveLineHeight(LayoutLine line, ResolvedParagraph resolved, SectionModel section,
         bool gridActive)
     {
         if (resolved.LineSpacingExact) return resolved.LineSpacing;
-        if (resolved.LineSpacingAtLeast) return Math.Max(line.Height, resolved.LineSpacing);
-        return SnapAutoLineHeight(line.Height, section, gridActive, line.HasImage);
+        double pitch = section.DocGridLinePitch;
+        if (resolved.LineSpacingAtLeast)
+        {
+            double atLeast = Math.Max(line.Height, resolved.LineSpacing);
+            if (gridActive && pitch > 0.5 && !line.HasImage)
+                atLeast = Math.Ceiling(atLeast / pitch - 1e-6) * pitch;
+            return atLeast;
+        }
+        if (!gridActive) return line.Height;
+        if (pitch <= 0.5) return line.Height;
+        // 内联文本框行保持自然行高，不向上吸附到网格（图片行则吸附，见下）
+        if (line.HasTextBox && !line.HasImage) return line.Height;
+        if (line.HasImage)
+        {
+            double natural = line.Height + line.DescentRatio * line.MaxFontSize;
+            return Math.Ceiling(natural / pitch - 1e-6) * pitch;
+        }
+        double multiplier = LineHeightMultiplier(resolved);
+        if (multiplier > 1.02) return multiplier * pitch;
+        return GridSingleLineHeight(line.MaxFontSize, section);
     }
 
     /// <summary>行高估算：用于环绕避让的纵向带判断与整段保持估算，与 ResolveLineHeight 保持同一网格规则。</summary>
     private static double EstimateLineHeight(ResolvedParagraph resolved, SectionModel section, bool gridActive)
     {
-        double natural = resolved.DefaultRun.FontSize * 1.2 * LineHeightMultiplier(resolved);
+        double fontSize = resolved.DefaultRun.FontSize;
+        double multiplier = LineHeightMultiplier(resolved);
+        double natural = fontSize * 1.2 * multiplier;
         if (resolved.LineSpacingExact) return Math.Max(1, resolved.LineSpacing);
-        if (resolved.LineSpacingAtLeast) return Math.Max(natural, resolved.LineSpacing);
-        return SnapAutoLineHeight(natural, section, gridActive);
+        if (resolved.LineSpacingAtLeast)
+        {
+            double atLeast = Math.Max(fontSize * 1.2, resolved.LineSpacing);
+            double pitch = section.DocGridLinePitch;
+            if (gridActive && pitch > 0.5)
+                atLeast = Math.Ceiling(atLeast / pitch - 1e-6) * pitch;
+            return atLeast;
+        }
+        if (!gridActive) return natural;
+        double linePitch = section.DocGridLinePitch;
+        if (linePitch <= 0.5) return natural;
+        if (multiplier > 1.02) return multiplier * linePitch;
+        return GridSingleLineHeight(fontSize, section);
     }
 
-    private void DrawLine(LayoutLine line, double startX, double topY, double lineHeight, SectionModel section)
+    /// <summary>
+    /// 行内基线距行顶的偏移（top 坐标系）。
+    /// 网格生效时按字体的 hhea 升部/降部把行高在字面上下均分：
+    /// <c>偏移 = (行高 - (升部+降部)×字号) / 2 + 升部×字号</c>。
+    /// WPS 实测覆盖：12pt 单倍 15.6pt 行基线 12.11、22pt 单倍 31.2pt 基线 23.5、
+    /// 22pt 2.4 倍 37.44pt 行基线 26.63、30pt 单倍 46.8pt 基线 34.18、10.5pt atLeast 15.6pt 行基线 11.57。
+    /// 无网格/固定磅值行距保持既有规则（多倍/行高放大时行底 - 0.132em，否则 0.82em 顶对齐）。
+    /// </summary>
+    private static double ResolveBaselineOffset(LayoutLine line, ResolvedParagraph resolved, SectionModel section,
+        double lineHeight, bool gridActive)
+    {
+        double fs = Math.Max(1, line.MaxFontSize);
+        if (line.HasImage) return (line.Height + fs * 0.8) / 2;
+        bool gridSized = gridActive && !resolved.LineSpacingExact;
+        if (gridSized)
+        {
+            double ascent = line.AscentRatio;
+            double descent = line.DescentRatio;
+            return (lineHeight - (ascent + descent) * fs) / 2 + ascent * fs;
+        }
+        bool bottomAligned = !resolved.LineSpacingExact && !resolved.LineSpacingAtLeast &&
+            (resolved.LineSpacing > 1.02 || lineHeight > line.Height + 0.5);
+        return bottomAligned ? lineHeight - fs * 0.132 : fs * 0.82;
+    }
+
+    /// <summary>行尾可悬挂出右边界的中文收尾标点（句号、逗号、顿号等），对应 WPS/Word 的标点悬挂规则。</summary>
+    private static bool IsHangingPunctuation(string text)
+    {
+        if (text.Length == 0) return false;
+        foreach (char c in text)
+        {
+            if ("，。、；：！？）】》」』”’…—·".IndexOf(c) < 0) return false;
+        }
+        return true;
+    }
+
+    private void DrawLine(LayoutLine line, double startX, double topY, double lineHeight, SectionModel section,
+        double baselineOffset)
     {
         PageBuilder page = CurrentPage;
-        double baselineTop = line.HasImage
-            ? topY + (line.Height + line.MaxFontSize * 0.8) / 2
-            : topY + line.MaxFontSize * 0.82;
+        // 网格下行内图片行高比图片本身多 1 个网格行距，图片上下居中放置
+        double imageLeading = line.HasImage && lineHeight > line.Height + 0.01 ? (lineHeight - line.Height) / 2 : 0;
+        double baselineTop = topY + baselineOffset;
         double baselinePdfY = page.Height - baselineTop;
 
         // 合并同一行内字体/字号/颜色/装饰一致且位置连续的片段，避免逐字 BT/ET 导致文本抽取断行
@@ -1197,7 +1401,7 @@ internal sealed partial class LayoutEngine
                 if (piece.IsFloatingImage)
                     _warnings.Add("浮动图片缺少有效锚点，已降级为行内排版。");
                 page.Commands.Add(new DrawImageCommand(
-                    x, page.Height - (topY + piece.ImageHeight),
+                    x, page.Height - (topY + imageLeading + piece.ImageHeight),
                     piece.Width, piece.ImageHeight, piece.Image, piece.ImageCrop));
                 continue;
             }
@@ -1709,6 +1913,65 @@ internal sealed partial class LayoutEngine
     }
 
     /// <summary>
+    /// 正文可排布区上边界：取节上边距与页眉底部之大者（页眉高于上边距时把正文下推，
+    /// 与 WPS/Word 一致；本样例 header2 含两行表格页眉，正文整体下移约 7.7pt）。
+    /// 页眉高度用与正式绘制相同的块级管线在临时页上试排得出。
+    /// </summary>
+    private double MeasureHeaderPushedTop(SectionModel section, int pageNumber, bool firstPageOfSection)
+    {
+        bool isFirst = firstPageOfSection && section.DifferentFirstPage;
+        bool isEven = _model.EvenAndOddHeaders && pageNumber % 2 == 0;
+        string? headerId = isFirst ? section.HeaderFirstId
+            : isEven ? section.HeaderEvenId ?? section.HeaderDefaultId
+            : section.HeaderDefaultId;
+        if (headerId is null || !_model.HeaderFooters.TryGetValue(headerId, out var header))
+            return section.MarginTop;
+
+        var savedPages = _pages;
+        var savedPageSectionIndex = _pageSectionIndex;
+        var savedPageNumbers = _pageNumbers;
+        var savedColumns = _columns;
+        int savedColumnIndex = _columnIndex;
+        int savedPageIndex = _currentPageIndex;
+        int savedPageNumber = _currentPageNumber;
+        bool savedSuppressNotes = _suppressNotes;
+        bool savedSuppressWrap = _suppressWrap;
+        try
+        {
+            _suppressNotes = true;
+            _suppressWrap = true;
+            double left = section.MarginLeft + section.Gutter;
+            double width = Math.Max(20, section.PageWidth - section.MarginLeft - section.MarginRight);
+            _columns = new List<(double Left, double Width)> { (left, width) };
+            _columnIndex = 0;
+            double contentBottom = section.PageHeight - section.MarginBottom;
+            var probe = new PageBuilder(section.PageWidth, section.PageHeight, left, width, contentBottom)
+            {
+                ContentTop = section.MarginTop,
+            };
+            _pages = new List<PageBuilder> { probe };
+            _pageSectionIndex = new List<int> { 0 };
+            _pageNumbers = new List<int> { pageNumber };
+            _currentPageIndex = 0;
+            _currentPageNumber = pageNumber;
+            double bottom = RenderHeaderFooterBlocks(header.Blocks, left, width, section.HeaderDistance, section);
+            return Math.Max(section.MarginTop, bottom);
+        }
+        finally
+        {
+            _pages = savedPages;
+            _pageSectionIndex = savedPageSectionIndex;
+            _pageNumbers = savedPageNumbers;
+            _columns = savedColumns;
+            _columnIndex = savedColumnIndex;
+            _currentPageIndex = savedPageIndex;
+            _currentPageNumber = savedPageNumber;
+            _suppressNotes = savedSuppressNotes;
+            _suppressWrap = savedSuppressWrap;
+        }
+    }
+
+    /// <summary>
     /// 多栏节 w:cols@sep：在本节每页的栏间距中线绘制贯通正文高度的竖向分隔线。
     /// </summary>
     private void DrawColumnSeparators(SectionModel section, int firstIndex, int lastIndex)
@@ -1808,7 +2071,7 @@ internal sealed partial class LayoutEngine
     /// 顺序排布页眉或页脚内联／表格块：按正常段落、表格管线绘制，不分页也不启用行网格。
     /// 页眉页脚可含表格（如页眉信息表）与浮动文本框（如居中的页码框），二者都须完整处理。
     /// </summary>
-    private void RenderHeaderFooterBlocks(IReadOnlyList<BlockNode> blocks, double left, double width,
+    private double RenderHeaderFooterBlocks(IReadOnlyList<BlockNode> blocks, double left, double width,
         double topY, SectionModel section)
     {
         double bottom = section.PageHeight;
@@ -1825,6 +2088,7 @@ internal sealed partial class LayoutEngine
                     break;
             }
         }
+        return y;
     }
 
     // ---------------- 脚注与尾注 ----------------
@@ -2060,7 +2324,7 @@ internal sealed partial class LayoutEngine
             NewPage(lastSection, sectionIndex, pageNumber);
 
             double contentBottom = lastSection.PageHeight - lastSection.MarginBottom;
-            double y = lastSection.MarginTop;
+            double y = CurrentPage.ContentTop;
             double sepWidth = Math.Min(144, contentWidth * 0.35);
             CurrentPage.Commands.Add(new DrawLineCommand(
                 contentLeft, CurrentPage.Height - y,
@@ -2152,6 +2416,8 @@ internal sealed partial class LayoutEngine
         public double ContentLeft { get; }
         public double ContentWidth { get; }
         public double ContentBottom { get; }
+        /// <summary>正文排布区上边界（节上边距与页眉底部之大者），由 NewPage 计算。</summary>
+        public double ContentTop { get; set; } = 0;
         public List<DrawCommand> Commands { get; set; } = new();
         public List<PendingLink> Links { get; } = new();
         /// <summary>本页脚注区登记的注（按引用出现顺序）。</summary>

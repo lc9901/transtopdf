@@ -94,7 +94,7 @@ public sealed class TableRowSplitTests
     [Fact]
     public void Convert_TallRowWithoutCantSplit_SplitsAcrossPagesAndKeepsAllText()
     {
-        // 填充 48 行 × 12pt = 576pt，表格起点 top=650，剩余 119.9pt → 可放 9 行（108pt）
+        // 填充 48 行 × 12pt = 576pt，表格起点 top=648（无额外上间距），剩余 121.9pt → 可放 10 行（120pt）
         var sb = new StringBuilder(Filler(48));
         var cells = new StringBuilder();
         for (int i = 1; i <= 20; i++) cells.Append(CellPara($"行{i}"));
@@ -107,20 +107,20 @@ public sealed class TableRowSplitTests
         var page1 = TextStrings(pages[0]);
         var page2 = TextStrings(pages[1]);
         Assert.Contains("行1", page1);
-        Assert.Contains("行9", page1);
-        Assert.DoesNotContain("行10", page1);
+        Assert.Contains("行10", page1);
+        Assert.DoesNotContain("行11", page1);
         Assert.DoesNotContain("行1", page2);
-        Assert.Contains("行10", page2);
+        Assert.Contains("行11", page2);
         Assert.Contains("行20", page2);
-        Assert.Equal(48 + 9, page1.Count);
-        Assert.Equal(11, page2.Count);
+        Assert.Equal(48 + 10, page1.Count);
+        Assert.Equal(10, page2.Count);
 
-        // 第二页首行回到页顶（坐标差 = 650 - 72 = 578pt）
+        // 第二页首行回到页顶（续段不画上边框也不计入边框内缩：坐标差 = 648 + 0.5 - 72 = 576.5pt）
         double firstPage1 = Texts(pages[0]).Single(t => t.Text == "行1").BaselineY;
-        double firstPage2 = Texts(pages[1]).Single(t => t.Text == "行10").BaselineY;
-        Assert.Equal(firstPage1 + 578, firstPage2, 1);
-        double lastPage1 = Texts(pages[0]).Single(t => t.Text == "行9").BaselineY;
-        Assert.Equal(firstPage1 - 8 * LineHeight, lastPage1, 1);
+        double firstPage2 = Texts(pages[1]).Single(t => t.Text == "行11").BaselineY;
+        Assert.Equal(firstPage1 + 576.5, firstPage2, 1);
+        double lastPage1 = Texts(pages[0]).Single(t => t.Text == "行10").BaselineY;
+        Assert.Equal(firstPage1 - 9 * LineHeight, lastPage1, 1);
 
         // 端到端：PDFium 抽取全文含首尾行
         using var docx = RawDocx.Build(sb.ToString());
@@ -180,31 +180,31 @@ public sealed class TableRowSplitTests
         var (pages, _) = Layout(sb.ToString());
         Assert.Equal(2, pages.Count);
 
-        // 片段高度：第 1 页 9 行 = 108pt（650..758），第 2 页 11 行 = 132pt（72..204）
-        // 第 1 页只画上边框（y = 841.9 - 650 = 191.9），不画分页处的下边框
+        // 片段高度：第 1 页 10 行 = 120pt（648..768），第 2 页 10 行 = 120pt + 末片行边框 0.5pt（72..192.5）
+        // 第 1 页只画上边框（y = 841.9 - 648 = 193.9），不画分页处的下边框
         var h1 = HorizontalLines(pages[0]);
         var h2 = HorizontalLines(pages[1]);
         var topLine = Assert.Single(h1);
-        Assert.Equal(PageHeight - 650, topLine.Y1, 1);
-        // 第 2 页只画下边框（y = 841.9 - 204 = 637.9），续段不重复上边框
+        Assert.Equal(PageHeight - 648, topLine.Y1, 1);
+        // 第 2 页只画下边框（y = 841.9 - 192.5 = 649.4），续段不重复上边框
         var bottomLine = Assert.Single(h2);
-        Assert.Equal(PageHeight - 204, bottomLine.Y1, 1);
+        Assert.Equal(PageHeight - 192.5, bottomLine.Y1, 1);
 
         // 左右竖边框每段连续绘制，长度等于片段高度
         var v1 = VerticalLines(pages[0]);
         var v2 = VerticalLines(pages[1]);
         Assert.Equal(2, v1.Count);
         Assert.Equal(2, v2.Count);
-        Assert.All(v1, l => Assert.Equal(108, Math.Abs(l.Y2 - l.Y1), 1));
-        Assert.All(v2, l => Assert.Equal(132, Math.Abs(l.Y2 - l.Y1), 1));
+        Assert.All(v1, l => Assert.Equal(120, Math.Abs(l.Y2 - l.Y1), 1));
+        Assert.All(v2, l => Assert.Equal(120.5, Math.Abs(l.Y2 - l.Y1), 1));
 
         // 底纹在每段覆盖整段矩形
         var r1 = Assert.Single(pages[0].Commands.OfType<DrawRectangleCommand>());
         var r2 = Assert.Single(pages[1].Commands.OfType<DrawRectangleCommand>());
-        Assert.Equal(108, r1.Height, 1);
-        Assert.Equal(PageHeight - 758, r1.Y, 1);
-        Assert.Equal(132, r2.Height, 1);
-        Assert.Equal(PageHeight - 204, r2.Y, 1);
+        Assert.Equal(120, r1.Height, 1);
+        Assert.Equal(PageHeight - 768, r1.Y, 1);
+        Assert.Equal(120.5, r2.Height, 1);
+        Assert.Equal(PageHeight - 192.5, r2.Y, 1);
     }
 
     [Fact]
@@ -220,30 +220,30 @@ public sealed class TableRowSplitTests
         var (pages, _) = Layout(sb.ToString());
         Assert.Equal(2, pages.Count);
 
-        // 表头 12pt（650..662），数据行剩 107.9pt → 8 行（96pt），余下 12 行到第 2 页
+        // 表头 12.5pt（含 0.5pt 行边框，648..660.5），数据行剩 109.4pt → 9 行（108pt），余下 11 行到第 2 页
         var page1Texts = Texts(pages[0]);
         var page1 = page1Texts.Select(t => t.Text).ToList();
         Assert.Equal(1, page1.Count(t => t == "表头"));
         Assert.Contains("行1", page1);
-        Assert.Contains("行8", page1);
-        Assert.DoesNotContain("行9", page1);
+        Assert.Contains("行9", page1);
+        Assert.DoesNotContain("行10", page1);
 
         var page2Texts = Texts(pages[1]);
         var page2 = page2Texts.Select(t => t.Text).ToList();
         Assert.Equal(1, page2.Count(t => t == "表头"));
         Assert.DoesNotContain("行1", page2);
-        Assert.Contains("行9", page2);
+        Assert.Contains("行10", page2);
         Assert.Contains("行20", page2);
-        // 续页表头位于数据行之上 12pt
+        // 续页表头位于数据行之上 12pt（表头行高 12 + 边框 0.5，续段数据无上边框内缩 0.5）
         double headerY = page2Texts.Single(t => t.Text == "表头").BaselineY;
-        double firstDataY = page2Texts.Single(t => t.Text == "行9").BaselineY;
+        double firstDataY = page2Texts.Single(t => t.Text == "行10").BaselineY;
         Assert.Equal(12, headerY - firstDataY, 1);
     }
 
     [Fact]
     public void Convert_SplitRowWithMultipleCells_KeepsIndependentCursors()
     {
-        // 双列：左列 2 行短内容、右列 20 行；第 1 页右列排 9 行、左列 2 行全部排完，第 2 页仅右列续排
+        // 双列：左列 2 行短内容、右列 20 行；第 1 页右列排 10 行、左列 2 行全部排完，第 2 页仅右列续排
         var sb = new StringBuilder(Filler(48));
         string left = Cell(CellPara("行A1") + CellPara("行A2"), tcPrXml: "<w:gridSpan w:val=\"1\"/>");
         var rightBlocks = new StringBuilder();
@@ -259,20 +259,20 @@ public sealed class TableRowSplitTests
         Assert.Contains("行A1", page1Texts);
         Assert.Contains("行A2", page1Texts);
         Assert.Contains("行B1", page1Texts);
-        Assert.Contains("行B9", page1Texts);
-        Assert.DoesNotContain("行B10", page1Texts);
+        Assert.Contains("行B10", page1Texts);
+        Assert.DoesNotContain("行B11", page1Texts);
 
         var page2 = Texts(pages[1]);
         var page2Texts = page2.Select(t => t.Text).ToList();
         Assert.DoesNotContain("行A1", page2Texts);
         Assert.DoesNotContain("行A2", page2Texts);
-        Assert.Contains("行B10", page2Texts);
+        Assert.Contains("行B11", page2Texts);
         Assert.Contains("行B20", page2Texts);
 
         // 右列在两页的 X 坐标一致（列宽 = 451.3 × 2/3，内容左 + 单元格左边距）
         double expectedRightX = ContentLeft + 451.3 * 2 / 3 - 451.3 * 2 / 3 + 150.4333 + CellLeftMargin;
         double x1 = page1.Single(t => t.Text == "行B1").X;
-        double x2 = page2.Single(t => t.Text == "行B10").X;
+        double x2 = page2.Single(t => t.Text == "行B11").X;
         Assert.Equal(x1, x2, 1);
         Assert.Equal(expectedRightX, x1, 1);
         Assert.Equal(ContentLeft + CellLeftMargin, page1.Single(t => t.Text == "行A1").X, 1);
@@ -282,7 +282,7 @@ public sealed class TableRowSplitTests
     public void Convert_SplitRowInTwoColumns_ContinuesInNextColumn()
     {
         // 双栏节（栏距 36pt）：栏宽 = (451.3 - 36) / 2 = 207.65pt
-        // 填充 40 行 × 12pt = 480pt → 表格起点 554，栏 0 剩余 215.9pt 可放 17 行，余 3 行切到同页栏 1
+        // 填充 40 行 × 12pt = 480pt → 表格起点 552，栏 0 剩余 217.9pt 可放 18 行，余 2 行切到同页栏 1
         const double columnWidth = (451.3 - 36) / 2;
         const double secondColumnLeft = ContentLeft + columnWidth + 36;
         var sb = new StringBuilder(Filler(40));
@@ -296,18 +296,18 @@ public sealed class TableRowSplitTests
 
         var col0 = texts.Where(t => t.Text.StartsWith("行", StringComparison.Ordinal)).ToList();
         Assert.Equal(20, col0.Count);
-        for (int i = 1; i <= 17; i++)
+        for (int i = 1; i <= 18; i++)
         {
             var item = texts.Single(t => t.Text == $"行{i}");
             Assert.Equal(ContentLeft + CellLeftMargin, item.X, 1);
         }
-        for (int i = 18; i <= 20; i++)
+        for (int i = 19; i <= 20; i++)
         {
             var item = texts.Single(t => t.Text == $"行{i}");
             Assert.Equal(secondColumnLeft + CellLeftMargin, item.X, 1);
         }
-        // 栏 1 首行从栏顶开始
-        double col1First = texts.Single(t => t.Text == "行18").BaselineY;
+        // 栏 1 首行从栏顶开始（续段无上边框内缩，与正文首行基线一致）
+        double col1First = texts.Single(t => t.Text == "行19").BaselineY;
         double fillerFirst = texts.Single(t => t.Text == "填充1").BaselineY;
         Assert.Equal(fillerFirst, col1First, 1);
     }

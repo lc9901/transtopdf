@@ -62,6 +62,7 @@ internal sealed class FontResolver : IDisposable
     private readonly Dictionary<string, FontSource> _cache = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<FontSource, HarfBuzzNative.HarfBuzzFace> _faces = new();
     private readonly Dictionary<FontSource, int> _upem = new();
+    private readonly Dictionary<FontSource, (double Ascent, double Descent)> _verticalMetrics = new();
     private readonly Dictionary<string, bool> _cjkSupport = new(StringComparer.Ordinal);
     private readonly Dictionary<string, FontSource> _cjkFallback = new(StringComparer.Ordinal);
     private List<string>? _directoryFontFiles;
@@ -214,6 +215,36 @@ internal sealed class FontResolver : IDisposable
         foreach (var glyph in glyphs)
             units += glyph.XAdvance;
         return units * fontSize / upem;
+    }
+
+    /// <summary>
+    /// 字体纵向度量（相对字号的比例，升部/降部均为正值）。取自 hhea 的 ascender/descender：
+    /// 布局引擎按 <c>行高 = (行高 - (升部+降部)×字号) / 2 + 升部×字号</c> 计算基线，
+    /// 与 WPS/Word 在行距放大或网格吸附后「上下均分额外行距」的基线位置一致。
+    /// </summary>
+    public (double Ascent, double Descent) GetVerticalMetrics(FontSource font)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_verticalMetrics.TryGetValue(font, out var metrics))
+            return metrics;
+        metrics = (0.86, 0.14);
+        try
+        {
+            var parsed = TrueTypeFont.Parse(font.Data, font.FaceIndex, requireCmap: false);
+            if (parsed.UnitsPerEm > 0)
+            {
+                double ascent = Math.Abs((double)parsed.Ascent) / parsed.UnitsPerEm;
+                double descent = Math.Abs((double)parsed.Descent) / parsed.UnitsPerEm;
+                if (ascent > 0.1 && ascent < 2.0 && descent >= 0 && descent < 2.0 && ascent + descent > 0.5)
+                    metrics = (ascent, descent);
+            }
+        }
+        catch (Exception)
+        {
+            // 字体缺少 hhea 或格式异常时回落到常见中文/西文字体的经验比例，不中断排版
+        }
+        _verticalMetrics[font] = metrics;
+        return metrics;
     }
 
     public void Dispose()

@@ -40,6 +40,9 @@ internal sealed class ResolvedParagraph
     public double FirstLineIndent { get; set; }
     public double SpaceBefore { get; set; }
     public double SpaceAfter { get; set; }
+    /// <summary>段前/段后是否来自自动段距（beforeAutospacing/afterAutospacing）。</summary>
+    public bool SpaceBeforeIsAuto { get; set; }
+    public bool SpaceAfterIsAuto { get; set; }
     public double LineSpacing { get; set; } = 1.0;
     public bool LineSpacingExact { get; set; }
     public bool LineSpacingAtLeast { get; set; }
@@ -96,14 +99,35 @@ internal sealed class StyleResolver
         }
         MergeParagraph(p, paragraph.Properties);
 
+        // 段距（pt）：beforeAutospacing/afterAutospacing 为真时取自动段距（WPS 实测 12pt 正文为 7pt，
+        // 即 7/12 em）；否则 beforeLines/afterLines > 0（百分之一行，1 行 = 1.2em）
+        // 优先于 before/after 的 twips 值。
+        // beforeLines=0 视为「未以行指定」（中文 Word 仅写 before/after 时也会同时写 *Lines="0"），回落 before/after。
+        double singleLineHeight = defaultRun.FontSize * 1.2;
+        double autoSpacing = defaultRun.FontSize * (7.0 / 12.0);
+        bool spaceBeforeIsAuto = p.SpaceBeforeAuto == true;
+        bool spaceAfterIsAuto = p.SpaceAfterAuto == true;
+        double spaceBefore = spaceBeforeIsAuto
+            ? autoSpacing
+            : p.SpaceBeforeLines is > 0
+                ? p.SpaceBeforeLines.Value / 100.0 * singleLineHeight
+                : p.SpaceBefore;
+        double spaceAfter = spaceAfterIsAuto
+            ? autoSpacing
+            : p.SpaceAfterLines is > 0
+                ? p.SpaceAfterLines.Value / 100.0 * singleLineHeight
+                : p.SpaceAfter;
+
         return new ResolvedParagraph
         {
             Alignment = p.Alignment,
             LeftIndent = p.LeftIndent,
             RightIndent = p.RightIndent,
             FirstLineIndent = p.FirstLineIndent,
-            SpaceBefore = p.SpaceBefore,
-            SpaceAfter = p.SpaceAfter,
+            SpaceBefore = spaceBefore,
+            SpaceAfter = spaceAfter,
+            SpaceBeforeIsAuto = spaceBeforeIsAuto,
+            SpaceAfterIsAuto = spaceAfterIsAuto,
             LineSpacing = p.LineSpacing > 0 ? p.LineSpacing : 1.0,
             LineSpacingExact = p.LineSpacingExact,
             LineSpacingAtLeast = p.LineSpacingAtLeast,
@@ -176,6 +200,10 @@ internal sealed class StyleResolver
         if (delta.FirstLineIndent != 0) target.FirstLineIndent = delta.FirstLineIndent;
         if (delta.SpaceBefore != 0) target.SpaceBefore = delta.SpaceBefore;
         if (delta.SpaceAfter != 0) target.SpaceAfter = delta.SpaceAfter;
+        if (delta.SpaceBeforeAuto.HasValue) target.SpaceBeforeAuto = delta.SpaceBeforeAuto;
+        if (delta.SpaceAfterAuto.HasValue) target.SpaceAfterAuto = delta.SpaceAfterAuto;
+        if (delta.SpaceBeforeLines.HasValue) target.SpaceBeforeLines = delta.SpaceBeforeLines;
+        if (delta.SpaceAfterLines.HasValue) target.SpaceAfterLines = delta.SpaceAfterLines;
         if (delta.LineSpacing != 1.0 || delta.LineSpacingExact || delta.LineSpacingAtLeast)
         {
             target.LineSpacing = delta.LineSpacing;

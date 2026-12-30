@@ -7,7 +7,8 @@ namespace Transtopdf.Tests;
 /// w:docGrid 行网格吸附（1.9）的解析与布局测试。
 /// 几何基于 RawDocx 默认 A4 纵向节：页边距 72pt，内容区 72..523.3（宽 451.3pt）、下边界 769.9pt；
 /// 正文 10pt 等宽字符每行 45 字，auto 单倍行距（w:line=240 auto）自然行高 = 10 × 1.2 = 12pt，
-/// 行内基线偏移取行内最大字号（缺省 10.5pt）× 0.82。
+/// 行内最大字号以段落默认字号 10.5pt 为下限：无网格基线偏移 = 10.5 × 0.82，
+/// 网格生效时基线偏移 = (行高 − (升部+降部)×最大字号) / 2 + 升部×最大字号。
 /// </summary>
 [Collection("Pdfium")]
 public sealed class DocGridTests
@@ -18,7 +19,8 @@ public sealed class DocGridTests
     private const double PageHeight = 841.9;
     private const double MarginTop = 72;
     private const double ContentLeft = 72;
-    private const double BaselineOffset = 10.5 * 0.82;
+    // 网格生效时按主导字体（SimHei hhea 升部 220/256）与行高上下均分定位基线
+    private const double SimHeiAscent = 0.859375;
 
     /// <summary>行网格：每格 18pt（linePitch=360 twips）。</summary>
     private const string Grid18 = "<w:docGrid w:type=\"lines\" w:linePitch=\"360\"/>";
@@ -47,7 +49,12 @@ public sealed class DocGridTests
     private static List<DrawTextCommand> LinesOf(PdfPage page, char c)
         => page.Commands.OfType<DrawTextCommand>().Where(t => t.Text.Length > 0 && t.Text.All(ch => ch == c)).ToList();
 
-    private static double BaselineOf(double topY) => PageHeight - (topY + BaselineOffset);
+    private static double BaselineOf(double topY, double lineHeight, double fontSize = 10.5)
+        => PageHeight - (topY + (lineHeight - fontSize) / 2 + SimHeiAscent * fontSize);
+
+    /// <summary>无网格/固定磅值行距沿用顶对齐规则：基线距行顶 = 0.82em（最大字号以段落默认 10.5pt 为下限）。</summary>
+    private static double NonGridBaselineOf(double topY, double fontSize = 10.5)
+        => PageHeight - (topY + fontSize * 0.82);
 
     [Fact]
     public void Convert_AutoSpacing_SnapsLineHeightUpToPitch()
@@ -57,9 +64,9 @@ public sealed class DocGridTests
         var (pages, _, _) = Layout(body, Grid18);
         var page = Assert.Single(pages);
 
-        Assert.Equal(BaselineOf(72), Assert.Single(LinesOf(page, '甲')).BaselineY, 2);
-        Assert.Equal(BaselineOf(90), Assert.Single(LinesOf(page, '乙')).BaselineY, 2);
-        Assert.Equal(BaselineOf(108), Assert.Single(LinesOf(page, '丙')).BaselineY, 2);
+        Assert.Equal(BaselineOf(72, 18), Assert.Single(LinesOf(page, '甲')).BaselineY, 2);
+        Assert.Equal(BaselineOf(90, 18), Assert.Single(LinesOf(page, '乙')).BaselineY, 2);
+        Assert.Equal(BaselineOf(108, 18), Assert.Single(LinesOf(page, '丙')).BaselineY, 2);
     }
 
     [Fact]
@@ -70,8 +77,8 @@ public sealed class DocGridTests
         var (pages, _, _) = Layout(body, Grid15_6);
         var page = Assert.Single(pages);
 
-        Assert.Equal(BaselineOf(72), Assert.Single(LinesOf(page, '甲')).BaselineY, 2);
-        Assert.Equal(BaselineOf(72 + 15.6), Assert.Single(LinesOf(page, '乙')).BaselineY, 2);
+        Assert.Equal(BaselineOf(72, 15.6), Assert.Single(LinesOf(page, '甲')).BaselineY, 2);
+        Assert.Equal(BaselineOf(72 + 15.6, 15.6), Assert.Single(LinesOf(page, '乙')).BaselineY, 2);
     }
 
     [Fact]
@@ -83,14 +90,14 @@ public sealed class DocGridTests
         var page = Assert.Single(pages);
 
         var big = Assert.Single(LinesOf(page, '大'));
-        Assert.Equal(PageHeight - (MarginTop + 18 * 0.82), big.BaselineY, 2);
-        Assert.Equal(BaselineOf(72 + 36), Assert.Single(LinesOf(page, '小')).BaselineY, 2);
+        Assert.Equal(BaselineOf(72, 36, 18), big.BaselineY, 2);
+        Assert.Equal(BaselineOf(72 + 36, 18), Assert.Single(LinesOf(page, '小')).BaselineY, 2);
     }
 
     [Fact]
-    public void Convert_ExactAndAtLeastLineSpacing_AreNotSnapped()
+    public void Convert_ExactNotSnapped_AtLeastSnapsToPitch()
     {
-        // exact 15pt：两行顶 72 / 87，不被网格 18 放大；后续 atLeast 20pt 段从 102 起，两行间距 20 不吸附到 36
+        // exact 15pt：行高固定不吸附、基线按顶对齐 0.82em；随后 atLeast 20pt 段按网格向上吸附为 36pt（2 格）
         string body =
             Para(Repeat('甲', 50), "<w:spacing w:line=\"300\" w:lineRule=\"exact\" w:after=\"0\"/>") +
             Para(Repeat('乙', 50), "<w:spacing w:line=\"400\" w:lineRule=\"atLeast\" w:after=\"0\"/>");
@@ -100,13 +107,13 @@ public sealed class DocGridTests
 
         var a = LinesOf(page, '甲');
         Assert.Equal(2, a.Count);
-        Assert.Equal(BaselineOf(72), a[0].BaselineY, 2);
-        Assert.Equal(BaselineOf(87), a[1].BaselineY, 2);
+        Assert.Equal(NonGridBaselineOf(72), a[0].BaselineY, 2);
+        Assert.Equal(NonGridBaselineOf(87), a[1].BaselineY, 2);
 
         var b = LinesOf(page, '乙');
         Assert.Equal(2, b.Count);
-        Assert.Equal(BaselineOf(102), b[0].BaselineY, 2);
-        Assert.Equal(BaselineOf(122), b[1].BaselineY, 2);
+        Assert.Equal(BaselineOf(102, 36), b[0].BaselineY, 2);
+        Assert.Equal(BaselineOf(138, 36), b[1].BaselineY, 2);
     }
 
     [Fact]
@@ -122,9 +129,9 @@ public sealed class DocGridTests
 
         var off = LinesOf(page, '关');
         Assert.Equal(2, off.Count);
-        Assert.Equal(BaselineOf(72), off[0].BaselineY, 2);
-        Assert.Equal(BaselineOf(84), off[1].BaselineY, 2);
-        Assert.Equal(BaselineOf(96), Assert.Single(LinesOf(page, '开')).BaselineY, 2);
+        Assert.Equal(NonGridBaselineOf(72), off[0].BaselineY, 2);
+        Assert.Equal(NonGridBaselineOf(84), off[1].BaselineY, 2);
+        Assert.Equal(BaselineOf(96, 18), Assert.Single(LinesOf(page, '开')).BaselineY, 2);
     }
 
     [Theory]
@@ -138,8 +145,8 @@ public sealed class DocGridTests
         var (pages, _, _) = Layout(body, sectionProps);
         var page = Assert.Single(pages);
 
-        Assert.Equal(BaselineOf(72), Assert.Single(LinesOf(page, '甲')).BaselineY, 2);
-        Assert.Equal(BaselineOf(84), Assert.Single(LinesOf(page, '乙')).BaselineY, 2);
+        Assert.Equal(NonGridBaselineOf(72), Assert.Single(LinesOf(page, '甲')).BaselineY, 2);
+        Assert.Equal(NonGridBaselineOf(84), Assert.Single(LinesOf(page, '乙')).BaselineY, 2);
     }
 
     [Fact]
@@ -150,8 +157,8 @@ public sealed class DocGridTests
         var (pages, warnings, model) = Layout(body, grid);
 
         var page = Assert.Single(pages);
-        Assert.Equal(BaselineOf(72), Assert.Single(LinesOf(page, '甲')).BaselineY, 2);
-        Assert.Equal(BaselineOf(90), Assert.Single(LinesOf(page, '乙')).BaselineY, 2);
+        Assert.Equal(BaselineOf(72, 18), Assert.Single(LinesOf(page, '甲')).BaselineY, 2);
+        Assert.Equal(BaselineOf(90, 18), Assert.Single(LinesOf(page, '乙')).BaselineY, 2);
         Assert.Contains(warnings, w => w.Contains("字符网格"));
         Assert.Equal(5, Assert.Single(model.Sections).DocGridCharSpace, 3);
     }
@@ -187,14 +194,15 @@ public sealed class DocGridTests
         var (pages, _, _) = Layout(full, Grid18);
         var page = Assert.Single(pages);
         var after = Assert.Single(LinesOf(page, '后'));
-        Assert.Equal(BaselineOf(72 + 100), after.BaselineY, 1);
+        Assert.Equal(BaselineOf(72 + 100, 18), after.BaselineY, 1);
     }
 
     [Fact]
-    public void Convert_TableCells_NotAffectedByLineGrid()
+    public void Convert_TableCells_FollowLineGridWhenSectionHasGrid()
     {
-        // 对比「无网格 / 有网格」两版：表前段落高度 12 → 18（差 6pt），
-        // 表格行高应保持不变，因此底部边框 Y 坐标之差应恰为 6pt（若单元格被吸附则为 12pt）
+        // 正文表格单元格与正文一样吸附行网格（WPS 实测）：
+        // 无网格版：甲行高 12、单元格行高 12 + 边框 0.5 = 12.5；
+        // 有网格版：甲行高 18、单元格行高 18 + 边框 0.5 = 18.5；表格整体相差 6+6=12pt。
         const string table = """
             <w:tbl>
               <w:tblPr>
@@ -228,11 +236,12 @@ public sealed class DocGridTests
         var (noGrid, _, _) = Layout(body);
         var (withGrid, _, _) = Layout(body, Grid18);
         double diff = BottomBorderY(noGrid) - BottomBorderY(withGrid);
-        Assert.Equal(6, diff, 2);
-        // 单元格内文字位置同样只随表格整体下移 6pt：两版行内相对行顶基线一致
+        Assert.Equal(12, diff, 2);
+        // 单元格文字基线 = 行顶 + 行边框 0.5 + 基线偏移（无网格 0.82em；网格 (18-10.5)/2 + 升部×10.5）
         var noGridText = Assert.Single(LinesOf(Assert.Single(noGrid), '格'));
         var gridText = Assert.Single(LinesOf(Assert.Single(withGrid), '格'));
-        Assert.Equal(6, noGridText.BaselineY - gridText.BaselineY, 2);
+        Assert.Equal(PageHeight - (72 + 12 + 0.5 + 10.5 * 0.82), noGridText.BaselineY, 2);
+        Assert.Equal(BaselineOf(72 + 18, 18) - 0.5, gridText.BaselineY, 2);
         Assert.True(gridText.X >= ContentLeft && gridText.X < ContentLeft + 20, "单元格文字应位于表格左边界内侧。");
     }
 

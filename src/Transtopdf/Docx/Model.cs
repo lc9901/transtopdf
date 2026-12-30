@@ -20,6 +20,12 @@ internal sealed class ParagraphProperties
     public double FirstLineIndent { get; set; }
     public double SpaceBefore { get; set; }
     public double SpaceAfter { get; set; }
+    /// <summary>w:spacing@beforeAutospacing/afterAutospacing：true 时忽略 before/after 与 *Lines，按自动段距；null 未声明。</summary>
+    public bool? SpaceBeforeAuto { get; set; }
+    public bool? SpaceAfterAuto { get; set; }
+    /// <summary>w:spacing@beforeLines/afterLines：以「百分之一行」为单位的段前/段后距；0 视为未以行指定（回落 before/after）。</summary>
+    public double? SpaceBeforeLines { get; set; }
+    public double? SpaceAfterLines { get; set; }
     /// <summary>行距：自动行距时为倍数（缺省单倍），exact/atLeast 时为磅值（point）。</summary>
     public double LineSpacing { get; set; } = 1.0;
     public bool LineSpacingExact { get; set; }

@@ -16,11 +16,11 @@ internal sealed partial class LayoutEngine
         double[] colWidths = ResolveColumnWidths(table, contentWidth);
         var headerRows = table.Rows.Where(r => r.IsHeader).ToList();
 
-        topY += 2;
+        // WPS 实测：表格紧贴上一段行底（无额外上间距），行高由单元格内容决定
         for (int rowIndex = 0; rowIndex < table.Rows.Count; rowIndex++)
         {
             var row = table.Rows[rowIndex];
-            double rowHeight = MeasureRowHeight(row, colWidths, table.Properties);
+            double rowHeight = MeasureRowHeight(row, colWidths, table.Properties, section);
             // 顶层表格：行内脚注引用的脚注区也需预留，否则脚注会与表格行重叠
             bool reserveNotes = allowPageBreak && !_renderingNotes;
             double addedNotes = reserveNotes ? MeasureRowAddedNoteHeight(row) : 0;
@@ -33,7 +33,7 @@ internal sealed partial class LayoutEngine
                     return contentBottom;
                 }
                 // 行高超过剩余空间且行允许拆分（未设 cantSplit、非固定行高）：按段落行切分续页
-                if (CanSplitRow(row, colWidths, table.Properties))
+                if (CanSplitRow(row, colWidths, table.Properties, section))
                 {
                     topY = LayoutSplittableRow(table, row, rowIndex, rowIndex == table.Rows.Count - 1,
                         headerRows, table.Properties, section, contentBottom,
@@ -64,11 +64,11 @@ internal sealed partial class LayoutEngine
         ref double[] colWidths)
     {
         AdvanceFlow(out contentLeft, out contentWidth);
-        double topY = section.MarginTop;
+        double topY = CurrentPage.ContentTop;
         colWidths = ResolveColumnWidths(table, contentWidth);
         foreach (var header in headerRows)
         {
-            double headerHeight = MeasureRowHeight(header, colWidths, props);
+            double headerHeight = MeasureRowHeight(header, colWidths, props, section);
             DrawTableRow(header, contentLeft, topY, headerHeight, colWidths, props,
                 rowIndex: 0, isLastRow: false, section, contentBottom);
             topY += headerHeight;
@@ -99,11 +99,27 @@ internal sealed partial class LayoutEngine
         return widths;
     }
 
-    private double MeasureRowHeight(TableRowNode row, double[] colWidths, TableProperties props)
-        => Math.Max(MeasureRowContentHeight(row, colWidths, props), row.Height);
+    private double MeasureRowHeight(TableRowNode row, double[] colWidths, TableProperties props,
+        SectionModel? section = null)
+        => Math.Max(MeasureRowContentHeight(row, colWidths, props, section) + RowBorderAllowance(props), row.Height);
+
+    /// <summary>
+    /// 行高需额外计入一层边框厚度：WPS 实测正文表格单元格边框 sz=4（0.5pt）时行距 = 网格行高 23.4 + 0.5 = 23.9pt。
+    /// 相邻行共用一条边框，按单层计（不累加 top+bottom）。
+    /// </summary>
+    private static double RowBorderAllowance(TableProperties props)
+    {
+        // 优先用内部横线（行间相邻共用），单行表无内部横线时取上下外框
+        if (props.Borders.InsideH.Present) return props.Borders.InsideH.Width;
+        double w = 0;
+        if (props.Borders.Top.Present) w = Math.Max(w, props.Borders.Top.Width);
+        if (props.Borders.Bottom.Present) w = Math.Max(w, props.Borders.Bottom.Width);
+        return w;
+    }
 
     /// <summary>仅统计单元格内容（含上下内边距）撑起的行高，不含 w:trHeight 的最小/固定行高。</summary>
-    private double MeasureRowContentHeight(TableRowNode row, double[] colWidths, TableProperties props)
+    private double MeasureRowContentHeight(TableRowNode row, double[] colWidths, TableProperties props,
+        SectionModel? section = null)
     {
         double height = 0;
         int col = 0;
@@ -128,11 +144,16 @@ internal sealed partial class LayoutEngine
                         var pieces = ExpandInlines(paragraph.Inlines, resolved, null);
                         var lines = SplitLines(pieces, resolved,
                             Math.Max(10, contentW - resolved.LeftIndent - resolved.RightIndent));
-                        h += resolved.SpaceBefore + lines.Sum(l => l.Height) + resolved.SpaceAfter;
+                        bool grid = TableGridActive(section, resolved);
+                        h += resolved.SpaceBefore
+                            + (section is null
+                                ? lines.Sum(l => l.Height)
+                                : lines.Sum(l => ResolveLineHeight(l, resolved, section, grid)))
+                            + resolved.SpaceAfter;
                     }
                     else if (block is TableNode nested)
                     {
-                        h += MeasureTableHeight(nested, contentW);
+                        h += MeasureTableHeight(nested, contentW, section);
                     }
                 }
             }
@@ -142,10 +163,10 @@ internal sealed partial class LayoutEngine
         return height;
     }
 
-    private double MeasureTableHeight(TableNode table, double contentWidth)
+    private double MeasureTableHeight(TableNode table, double contentWidth, SectionModel? section = null)
     {
         double[] widths = ResolveColumnWidths(table, contentWidth);
-        return table.Rows.Sum(r => MeasureRowHeight(r, widths, table.Properties));
+        return table.Rows.Sum(r => MeasureRowHeight(r, widths, table.Properties, section));
     }
 
     private void DrawTableRow(
@@ -192,13 +213,14 @@ internal sealed partial class LayoutEngine
 
             if (!cell.IsVMergeContinue)
             {
-                double cy = topY + mt;
+                // 单元格内容从行顶内缩一层行边框厚度开始（WPS 实测文本基线随边框厚度下移 0.5pt）
+                double cy = topY + mt + RowBorderAllowance(props);
                 double cellBottom = Math.Min(contentBottom, topY + rowHeight - mb);
                 foreach (var block in cell.Blocks)
                 {
                     if (block is ParagraphNode paragraph)
                         cy = LayoutParagraph(paragraph, cellX + ml, Math.Max(10, w - ml - mr),
-                            cy, cellBottom, section, allowPageBreak: false);
+                            cy, cellBottom, section, allowPageBreak: false, inTableCell: true);
                     else if (block is TableNode nested)
                         cy = LayoutTable(nested, cellX + ml, Math.Max(10, w - ml - mr),
                             cy, cellBottom, section, allowPageBreak: false);
@@ -218,8 +240,8 @@ internal sealed partial class LayoutEngine
     // ---------------- 表格行跨页拆分（1.11） ----------------
 
     /// <summary>可拆分行的前置条件：未设 cantSplit、非固定行高（w:trHeight hRule=exact）、且单元格有内容。</summary>
-    private bool CanSplitRow(TableRowNode row, double[] colWidths, TableProperties props)
-        => !row.CantSplit && !row.HeightExact && MeasureRowContentHeight(row, colWidths, props) > 0.01;
+    private bool CanSplitRow(TableRowNode row, double[] colWidths, TableProperties props, SectionModel? section = null)
+        => !row.CantSplit && !row.HeightExact && MeasureRowContentHeight(row, colWidths, props, section) > 0.01;
 
     /// <summary>拆分单元格内容的最小不可分片段：段落的一行，或嵌套表格整体。</summary>
     private sealed class SplitSlice
@@ -302,7 +324,8 @@ internal sealed partial class LayoutEngine
                 contentFinal = Math.Max(contentFinal, h);
             }
             double minRemaining = row.Height > 0 ? Math.Max(0, row.Height - drawnHeight) : 0;
-            double finalHeight = Math.Max(contentFinal, minRemaining);
+            // 末片段补齐内容高度并计入一层行边框厚度（与 MeasureRowHeight 的最终行高一致）
+            double finalHeight = Math.Max(contentFinal, minRemaining) + RowBorderAllowance(props);
 
             double fragHeight;
             if (finalHeight <= avail + 0.01)
@@ -355,9 +378,9 @@ internal sealed partial class LayoutEngine
                 {
                     // 当前区域放不下一个可完整留下余量的片段：先换栏/换页；已在新区域顶部仍放不下则强制放入
                     var currentWidths = colWidths;
-                    double headersHeight = headerRows.Sum(h => MeasureRowHeight(h, currentWidths, props));
+                    double headersHeight = headerRows.Sum(h => MeasureRowHeight(h, currentWidths, props, section));
                     bool atFreshArea = justAdvanced
-                        || topY <= section.MarginTop + 2.5 + headersHeight + 0.1;
+                        || topY <= CurrentPage.ContentTop + 2.5 + headersHeight + 0.1;
                     if (!atFreshArea && drawnHeight <= 0.01)
                     {
                         topY = AdvanceTableArea(table, headerRows, props, section, contentBottom,
@@ -441,7 +464,7 @@ internal sealed partial class LayoutEngine
                         flow.Slices.Add(new SplitSlice
                         {
                             Table = nested,
-                            LineHeight = MeasureTableHeight(nested, contentW),
+                            LineHeight = MeasureTableHeight(nested, contentW, section),
                         });
                     }
                 }
@@ -499,7 +522,7 @@ internal sealed partial class LayoutEngine
                 Resolved = resolved,
                 LineIndex = index,
                 HasPrefix = hasPrefix,
-                LineHeight = ResolveLineHeight(line, resolved, section, gridActive: false),
+                LineHeight = ResolveLineHeight(line, resolved, section, TableGridActive(section, resolved)),
                 TopGap = j == 0 ? resolved.SpaceBefore : 0,
                 BottomGap = j == kept.Count - 1 ? resolved.SpaceAfter : 0,
             });
@@ -561,7 +584,7 @@ internal sealed partial class LayoutEngine
             if (!cell.IsVMergeContinue && ci < flows.Count && flows[ci] is { } content)
             {
                 double contentX = cellX + ml;
-                double cy = topY + mt;
+                double cy = topY + mt + (isFirstFragment ? RowBorderAllowance(props) : 0);
                 double cellBottom = Math.Min(contentBottom, topY + height - mb);
                 int end = Math.Min(content.NextSlice + content.TakeCount, content.Slices.Count);
                 for (int s = content.NextSlice; s < end; s++)
@@ -606,7 +629,8 @@ internal sealed partial class LayoutEngine
             alignmentOffset = 0;
         double lineX = contentX + resolved.LeftIndent
             + (slice.LineIndex == 0 ? resolved.FirstLineIndent : 0) + alignmentOffset;
-        DrawLine(line, lineX, topY, slice.LineHeight, section);
+        DrawLine(line, lineX, topY, slice.LineHeight, section,
+            ResolveBaselineOffset(line, resolved, section, slice.LineHeight, TableGridActive(section, resolved)));
     }
 
     /// <summary>拆分行内尚未绘制的脚注引用所需预留高度（只统计剩余片段的行/嵌套表，避免跨页重复预留）。</summary>
