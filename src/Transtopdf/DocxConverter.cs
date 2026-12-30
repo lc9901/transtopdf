@@ -39,6 +39,7 @@ public static class DocxConverter
 
         using var fonts = new FontResolver(effective);
         var model = DocxParser.Parse(docx, effective);
+        fonts.RegisterAliases(model.FontAliases);
         var layout = new LayoutEngine(model, effective, fonts);
         var pages = layout.Layout();
         return PdfWriter.Write(pages, new PdfWriterOptions

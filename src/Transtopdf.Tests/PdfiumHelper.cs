@@ -35,16 +35,24 @@ internal static class PdfiumHelper
 
     public static string ExtractTextWithPdfium(byte[] pdf, out int pageCount)
     {
+        var pages = ExtractTextByPage(pdf);
+        pageCount = pages.Count;
+        return string.Concat(pages);
+    }
+
+    /// <summary>按页提取 PDF 文本，便于逐页校验页码、页眉页脚等与页序相关的内容。</summary>
+    public static List<string> ExtractTextByPage(byte[] pdf)
+    {
         IntPtr buffer = Marshal.AllocHGlobal(pdf.Length);
         try
         {
             Marshal.Copy(pdf, 0, buffer, pdf.Length);
             var doc = fpdfview.FPDF_LoadMemDocument(buffer, pdf.Length, null!);
-            pageCount = fpdfview.FPDF_GetPageCount(doc);
+            int pageCount = fpdfview.FPDF_GetPageCount(doc);
             Assert.True(pageCount > 0, "PDFium 无法打开生成的 PDF 或页数为 0。");
             try
             {
-                var sb = new StringBuilder();
+                var pages = new List<string>(pageCount);
                 for (int p = 0; p < pageCount; p++)
                 {
                     var page = fpdfview.FPDF_LoadPage(doc, p);
@@ -52,8 +60,10 @@ internal static class PdfiumHelper
                     try
                     {
                         int count = fpdf_text.FPDFTextCountChars(textPage);
+                        var sb = new StringBuilder(count);
                         for (int i = 0; i < count; i++)
                             sb.Append((char)fpdf_text.FPDFTextGetUnicode(textPage, i));
+                        pages.Add(sb.ToString());
                     }
                     finally
                     {
@@ -61,7 +71,7 @@ internal static class PdfiumHelper
                         fpdfview.FPDF_ClosePage(page);
                     }
                 }
-                return sb.ToString();
+                return pages;
             }
             finally
             {

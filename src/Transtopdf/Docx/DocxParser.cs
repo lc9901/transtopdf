@@ -70,6 +70,9 @@ internal static partial class DocxParser
                     CreateParseContext(part, defaultTabStop, options, theme))
             };
 
+        var fontAliases = ParseFontAliases(mainPart.FontTablePart
+            ?? mainPart.GetPartsOfType<FontTablePart>().FirstOrDefault());
+
         var documentRoot = LoadPart(mainPart)?.Root
             ?? throw new ConversionException("主文档部件为空。");
         var body = documentRoot.Element(W + "body")
@@ -82,6 +85,7 @@ internal static partial class DocxParser
             Styles = styles,
             Numbering = numbering,
             HeaderFooters = headerFooters,
+            FontAliases = fontAliases,
             Footnotes = footnotes,
             Endnotes = endnotes,
             Notes = noteSettings,
@@ -332,7 +336,44 @@ internal static partial class DocxParser
             sections.Add(current);
         if (sections.Count == 0)
             sections.Add(new SectionModel());
+
+        // OOXML：节未声明某类型 header/footerReference 表示「链接到前一节」，需逐类型继承；
+        // 显式声明（哪怕指向空部件）表示断开链接，不得覆盖。
+        for (int i = 1; i < sections.Count; i++)
+        {
+            var prev = sections[i - 1];
+            var cur = sections[i];
+            cur.HeaderDefaultId ??= prev.HeaderDefaultId;
+            cur.HeaderFirstId ??= prev.HeaderFirstId;
+            cur.HeaderEvenId ??= prev.HeaderEvenId;
+            cur.FooterDefaultId ??= prev.FooterDefaultId;
+            cur.FooterFirstId ??= prev.FooterFirstId;
+            cur.FooterEvenId ??= prev.FooterEvenId;
+        }
         return sections;
+    }
+
+    /// <summary>
+    /// 解析 word/fontTable.xml 的 w:altName（如「华文仿宋」声明替代名「仿宋」），
+    /// 供 FontResolver 在本机缺失原字体时按源文档声明的替代字体就近回退。
+    /// </summary>
+    private static Dictionary<string, string> ParseFontAliases(OpenXmlPart? part)
+    {
+        var aliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var root = LoadPart(part)?.Root;
+        if (root is null) return aliases;
+        foreach (var font in root.Elements(W + "font"))
+        {
+            string? name = Attr(font, "name");
+            string? alt = Attr(font.Element(W + "altName"), "val");
+            if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(alt)) continue;
+            string key = name.Trim().Replace(" ", "", StringComparison.Ordinal);
+            string value = alt.Trim().Replace(" ", "", StringComparison.Ordinal);
+            if (key.Length > 0 && value.Length > 0 &&
+                !string.Equals(key, value, StringComparison.OrdinalIgnoreCase))
+                aliases[key] = value;
+        }
+        return aliases;
     }
 
     private static void ApplySection(SectionModel section, XElement sectPr)
@@ -387,8 +428,14 @@ internal static partial class DocxParser
 
         section.DifferentFirstPage = sectPr.Element(W + "titlePg") is not null;
         var pgNum = sectPr.Element(W + "pgNumType");
-        if (pgNum is not null && int.TryParse(Attr(pgNum, "start"), NumberStyles.Integer, Inv, out int start))
-            section.PageNumberStart = start;
+        if (pgNum is not null)
+        {
+            string? fmt = Attr(pgNum, "fmt");
+            if (!string.IsNullOrWhiteSpace(fmt))
+                section.PageNumberFormat = fmt.Trim();
+            if (int.TryParse(Attr(pgNum, "start"), NumberStyles.Integer, Inv, out int start))
+                section.PageNumberStart = start;
+        }
 
         foreach (var reference in sectPr.Elements(W + "headerReference"))
         {
@@ -619,6 +666,28 @@ internal static partial class DocxParser
     private static bool IsOnOff(string value)
         => value.Trim().ToLowerInvariant() is "1" or "true" or "on";
 
+    /// <summary>
+    /// 解析单条段落边框（w:pBdr/top|bottom|left|right）：元素缺省返回 null；
+    /// w:val 为 none/nil 时返回 Present=false（用于覆盖样式继承的边框）；
+    /// w:sz 单位为 1/8 pt（缺省 0.5pt），w:space 为线到文字距离 pt（缺省 0），w:color 为 auto 或 6 位十六进制。
+    /// </summary>
+    private static ParagraphBorder? ParseParagraphBorder(XElement? element)
+    {
+        if (element is null) return null;
+        string? val = Attr(element, "val");
+        bool off = val is "none" or "nil";
+        if (off) return new ParagraphBorder(false, PdfColor.Black, 0, 0);
+
+        double width = 0.5;
+        if (double.TryParse(Attr(element, "sz"), NumberStyles.Float, Inv, out double eighths) && eighths > 0)
+            width = eighths / 8.0;
+        double space = 0;
+        if (double.TryParse(Attr(element, "space"), NumberStyles.Float, Inv, out double spaceValue))
+            space = Math.Clamp(spaceValue, 0, 31);
+        PdfColor color = ParseHexColor(Attr(element, "color")) ?? PdfColor.Black;
+        return new ParagraphBorder(true, color, width, space);
+    }
+
     internal static void ApplyParagraphXml(ParagraphProperties target, XElement pPr)
     {
         target.StyleId = Attr(pPr.Element(W + "pStyle"), "val") ?? target.StyleId;
@@ -660,6 +729,7 @@ internal static partial class DocxParser
             string? lineRule = Attr(spacing, "lineRule");
             if (line is not null && double.TryParse(line, NumberStyles.Float, Inv, out double lineVal))
             {
+                target.LineSpacingSet = true;
                 if (lineRule == "exact" || lineRule == "atLeast")
                 {
                     target.LineSpacing = lineVal / 20.0;
@@ -689,6 +759,15 @@ internal static partial class DocxParser
         {
             string? val = Attr(snapToGrid, "val");
             target.SnapToGrid = val is null || (val != "0" && val != "false" && val != "off");
+        }
+
+        // 段落边框（w:pBdr）：页眉横线、引用块竖线等常见形态；四边独立声明与覆盖
+        if (pPr.Element(W + "pBdr") is { } pBdr)
+        {
+            target.BorderTop = ParseParagraphBorder(pBdr.Element(W + "top")) ?? target.BorderTop;
+            target.BorderBottom = ParseParagraphBorder(pBdr.Element(W + "bottom")) ?? target.BorderBottom;
+            target.BorderLeft = ParseParagraphBorder(pBdr.Element(W + "left")) ?? target.BorderLeft;
+            target.BorderRight = ParseParagraphBorder(pBdr.Element(W + "right")) ?? target.BorderRight;
         }
 
         if (pPr.Element(W + "numPr") is { } numPr)

@@ -272,7 +272,12 @@ internal static partial class DocxParser
         }
         else if (child.Name == W + "sym")
         {
-            // 符号字体（Symbol/Wingdings）暂不支持
+            // 符号字符（Wingdings / Wingdings 2 的复选框等）：w:char 为 4 位十六进制码位，w:font 为符号字体名
+            string? symbolFont = Attr(child, "font");
+            string? hex = Attr(child, "char");
+            if (!string.IsNullOrWhiteSpace(symbolFont) && !string.IsNullOrWhiteSpace(hex) &&
+                int.TryParse(hex, NumberStyles.HexNumber, Inv, out int symbolCode) && symbolCode > 0)
+                result.Add(new SymbolNode(symbolFont, symbolCode, props));
         }
         else if (child.Name == W + "drawing")
             result.AddRange(ParseDrawing(child, ctx));
@@ -781,17 +786,17 @@ internal static partial class DocxParser
 
     private static void ApplyBorders(TableBorders target, XElement borders)
     {
-        target.Top = ParseBorder(borders.Element(W + "top"));
-        target.Bottom = ParseBorder(borders.Element(W + "bottom"));
-        target.Left = ParseBorder(borders.Element(W + "left"));
-        target.Right = ParseBorder(borders.Element(W + "right"));
-        target.InsideH = ParseBorder(borders.Element(W + "insideH"));
-        target.InsideV = ParseBorder(borders.Element(W + "insideV"));
+        // 未出现的边保持 null：单元格未声明的边必须回落表级边框，不能用「无边框」覆盖。
+        if (borders.Element(W + "top") is { } top) target.Top = ParseBorder(top);
+        if (borders.Element(W + "bottom") is { } bottom) target.Bottom = ParseBorder(bottom);
+        if (borders.Element(W + "left") is { } left) target.Left = ParseBorder(left);
+        if (borders.Element(W + "right") is { } right) target.Right = ParseBorder(right);
+        if (borders.Element(W + "insideH") is { } insideH) target.InsideH = ParseBorder(insideH);
+        if (borders.Element(W + "insideV") is { } insideV) target.InsideV = ParseBorder(insideV);
     }
 
-    private static BorderInfo ParseBorder(XElement? element)
+    private static BorderInfo ParseBorder(XElement element)
     {
-        if (element is null) return new BorderInfo(false, PdfColor.Black, 0.5);
         string val = Attr(element, "val") ?? "single";
         if (val == "none" || val == "nil") return new BorderInfo(false, PdfColor.Black, 0.5);
         double width = double.TryParse(Attr(element, "sz"), NumberStyles.Float, Inv, out double sz)

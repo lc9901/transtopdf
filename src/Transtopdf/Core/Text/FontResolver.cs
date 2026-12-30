@@ -49,6 +49,33 @@ internal sealed class FontResolver : IDisposable
         ["comicsansms"] = new("comic.ttf", "comicbd.ttf", "comici.ttf", "comicz.ttf"),
     };
 
+    /// <summary>
+    /// 常见中文别名字体 → 本机可用家族名。Windows 未随系统附带华文系列/方正小标宋/GB2312 变体时，
+    /// 按字体形态就近回退（华文仿宋→仿宋、华文楷体→楷体、方正小标宋简体→宋体），
+    /// 避免所有未知中文字体一律落到默认黑体。优先级低于原名命中，高于默认字体与兜底链。
+    /// </summary>
+    private static readonly Dictionary<string, string> FamilyAliases = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["华文仿宋"] = "仿宋",
+        ["stfangsong"] = "fangsong",
+        ["仿宋_gb2312"] = "仿宋",
+        ["fangsong_gb2312"] = "fangsong",
+        ["华文楷体"] = "楷体",
+        ["stkaiti"] = "kaiti",
+        ["楷体_gb2312"] = "楷体",
+        ["kaiti_gb2312"] = "kaiti",
+        ["华文中宋"] = "宋体",
+        ["stzhongsong"] = "simsun",
+        ["华文黑体"] = "黑体",
+        ["stheiti"] = "simhei",
+        ["华文细黑"] = "黑体",
+        ["stxihei"] = "simhei",
+        ["方正小标宋简体"] = "宋体",
+        ["fzxiaobiaosong"] = "simsun",
+        ["新宋体"] = "宋体",
+        ["等线light"] = "等线",
+    };
+
     private static readonly string[] LastResortFiles =
         { "simhei.ttf", "msyh.ttc", "simsun.ttc", "arial.ttf" };
 
@@ -56,6 +83,72 @@ internal sealed class FontResolver : IDisposable
         { "SimHei", "Microsoft YaHei", "SimSun" };
 
     private static readonly string[] FontExtensions = { ".ttf", ".ttc", ".otf" };
+
+    /// <summary>符号解析结果：Font 为实际排版的字体，Text 为实际排版的文本（原始 PUA 字符或映射后的 Unicode 字符）。</summary>
+    public readonly record struct SymbolResolution(FontSource Font, string Text);
+
+    /// <summary>w:sym@w:font 规范化后的键 → 系统符号字体文件名（Windows 自带 wingding.ttf/symbol.ttf 等）。</summary>
+    private static readonly Dictionary<string, string> SymbolFontFiles = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["wingdings"] = "wingding.ttf",
+        ["wingdings2"] = "wingding2.ttf",
+        ["wingdings3"] = "wingding3.ttf",
+        ["webdings"] = "webdings.ttf",
+        ["symbol"] = "symbol.ttf",
+    };
+
+    /// <summary>
+    /// 符号字体在本机缺失时的 Unicode 等价映射（字体内码低 8 位 → Unicode 码位）。
+    /// 数据来自 Unicode 官方 Wingdings/Wingdings 2 映射；覆盖文档中最常见的复选框、勾叉与方框。
+    /// </summary>
+    private static readonly Dictionary<string, Dictionary<int, int>> SymbolUnicodeMappings =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["wingdings2"] = new()
+            {
+                [0x4F] = 0x1F5F4, // 手写体叉
+                [0x50] = 0x2713,  // ✓
+                [0x51] = 0x1F5F5, // 带手写叉的方框
+                [0x52] = 0x2611,  // ☑ 带勾方框
+                [0x53] = 0x2612,  // ☒ 带叉方框
+                [0x54] = 0x2612,  // 粗体带叉方框
+                [0x55] = 0x2BBE,  // ⮾
+                [0x56] = 0x2BBF,  // ⮿
+                [0x57] = 0x29B8,  // ⦸
+                [0x58] = 0x29B8,
+                [0xA0] = 0x25A0,  // ■
+                [0xA1] = 0x25FC,  // ◼
+                [0xA2] = 0x2B1B,  // ⬛
+                [0xA3] = 0x2B1C,  // ⬜ 大方框（WPS 常见的未勾选复选框）
+                [0xA4] = 0x1F791,
+                [0xA5] = 0x1F792,
+                [0xA6] = 0x1F793,
+                [0xA7] = 0x1F794,
+                [0xA8] = 0x25A3,  // ▣
+            },
+            ["wingdings"] = new()
+            {
+                [0x6F] = 0x25A1,  // □
+                [0xA8] = 0x25FB,  // ◻
+                [0xFB] = 0x1F5F6,
+                [0xFC] = 0x2714,  // ✔
+                [0xFD] = 0x1F5F7,
+                [0xFE] = 0x1F5F9, // 🗹 带粗勾的方框
+            },
+        };
+
+    /// <summary>
+    /// 符号字体缺失时承载 Unicode 等价字符的候选字体（按优先级）：
+    /// Windows 的 Segoe UI Symbol / MS Gothic、跨平台的 DejaVu Sans、Arial Unicode MS。
+    /// </summary>
+    private static readonly string[] SymbolFallbackFiles =
+        { "seguisym.ttf", "msgothic.ttc", "seguiemj.ttf", "DejaVuSans.ttf", "arialuni.ttf" };
+
+    /// <summary>文档 fontTable.xml 的 w:altName 别名（每次转换注入，无跨调用共享状态）。</summary>
+    private readonly Dictionary<string, string> _aliases = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, FontSource?> _fontFileCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, SymbolResolution?> _symbolCache = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, bool> _glyphSupport = new(StringComparer.Ordinal);
 
     private readonly ConversionOptions _options;
     private readonly List<string> _directories;
@@ -91,7 +184,21 @@ internal sealed class FontResolver : IDisposable
             _directories.Add(linuxFonts);
     }
 
-    /// <summary>解析字体；找不到时按 FontFallbacks 与系统兜底字体回退，全部失败才抛异常。</summary>
+    /// <summary>注册本次转换的文档字体别名（word/fontTable.xml 的 w:altName），优先于内置别名表。</summary>
+    public void RegisterAliases(IReadOnlyDictionary<string, string>? aliases)
+    {
+        if (aliases is null) return;
+        foreach (var (name, alt) in aliases)
+        {
+            string key = Normalize(name);
+            string value = Normalize(alt);
+            if (key.Length > 0 && value.Length > 0 &&
+                !string.Equals(key, value, StringComparison.OrdinalIgnoreCase))
+                _aliases[key] = value;
+        }
+    }
+
+    /// <summary>解析字体；找不到时按字体别名 → FontFallbacks 与系统兜底字体回退，全部失败才抛异常。</summary>
     public FontSource Resolve(string? familyName, bool bold = false, bool italic = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -103,6 +210,11 @@ internal sealed class FontResolver : IDisposable
 
         var candidates = new List<string>();
         AddFamilyCandidates(candidates, normalized, bold, italic);
+        // 本机若实际安装了原名字体则上面的候选已命中；否则按别名（fontTable altName / 内置映射）就近回退
+        string? alias = _aliases.TryGetValue(normalized, out string? registered) ? registered
+            : FamilyAliases.TryGetValue(normalized, out string? builtin) ? builtin : null;
+        if (alias is not null && !string.Equals(alias, normalized, StringComparison.OrdinalIgnoreCase))
+            AddFamilyCandidates(candidates, alias, bold, italic);
         string defaultFamily = Normalize(_options.DefaultFontFamily);
         if (defaultFamily.Length > 0)
             AddFamilyCandidates(candidates, defaultFamily, bold, italic);
@@ -142,6 +254,109 @@ internal sealed class FontResolver : IDisposable
         if (!eastAsian || SupportsCjk(font))
             return font;
         return ResolveCjkFallback(bold, italic);
+    }
+
+    /// <summary>
+    /// 解析 Word 符号（w:sym 的字体与码位）：
+    /// ① 对应符号字体（Wingdings / Wingdings 2 / Symbol 等）在本机存在且含该字形时，直接以 PUA 码位排版；
+    /// ② 字体缺失（WPS 文档常见的 Wingdings 2 复选框在未装 Office 的机器上即如此）时，
+    ///    按内置映射表转为 Unicode 等价字符（如 F0A3→⬜、F052→☑），再选第一个带该字形的系统符号字体；
+    /// ③ 都不行返回 null，由调用方告警并跳过，不静默丢字、也不渲染 .notdef 方块。
+    /// </summary>
+    public SymbolResolution? ResolveSymbol(string? fontName, int codePoint)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        string normalized = Normalize(fontName);
+        string key = normalized + "|" + codePoint.ToString("X", System.Globalization.CultureInfo.InvariantCulture);
+        if (_symbolCache.TryGetValue(key, out SymbolResolution? cached))
+            return cached;
+
+        SymbolResolution? result = ResolveSymbolCore(normalized, codePoint);
+        _symbolCache[key] = result;
+        return result;
+    }
+
+    private SymbolResolution? ResolveSymbolCore(string normalizedFont, int codePoint)
+    {
+        if (codePoint < 0 || codePoint > 0x10FFFF) return null;
+
+        // ① 本机有对应符号字体：直接用原 PUA 码位（字形与 Word/WPS 完全一致）
+        if (normalizedFont.Length > 0 && SymbolFontFiles.TryGetValue(normalizedFont, out string? symbolFile))
+        {
+            FontSource? symbolFont = TryLoadFontFile(symbolFile, normalizedFont);
+            if (symbolFont is not null && SupportsCodePoint(symbolFont, codePoint))
+                return new SymbolResolution(symbolFont, char.ConvertFromUtf32(codePoint));
+        }
+
+        // ② 符号字体缺失：仅 PUA 码位（0xF000-0xF0FF，Word 写 w:sym 时固定加 F0 前缀）
+        //    可经映射表转 Unicode 等价字符；非 PUA 码位没有可信等价关系，直接放弃，避免把普通字母当符号输出
+        if (codePoint < 0xF000 || codePoint > 0xF0FF) return null;
+        if (!SymbolUnicodeMappings.TryGetValue(normalizedFont, out var table) ||
+            !table.TryGetValue(codePoint & 0xFF, out int unicode))
+            return null;
+        if (unicode < 0 || unicode > 0x10FFFF) return null;
+
+        foreach (string file in SymbolFallbackFiles)
+        {
+            FontSource? candidate = TryLoadFontFile(file, "Symbol");
+            if (candidate is not null && SupportsCodePoint(candidate, unicode))
+                return new SymbolResolution(candidate, char.ConvertFromUtf32(unicode));
+        }
+        return null;
+    }
+
+    /// <summary>字体是否含指定码位的字形（整形后首字形 GID 非 0）；结果按字体与码位缓存。</summary>
+    public bool SupportsCodePoint(FontSource font, int codePoint)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        string key = font.Key + "|" + codePoint.ToString("X", System.Globalization.CultureInfo.InvariantCulture);
+        if (_glyphSupport.TryGetValue(key, out bool cached))
+            return cached;
+        bool ok = false;
+        try
+        {
+            var glyphs = Shape(char.ConvertFromUtf32(codePoint), font);
+            ok = glyphs.Count > 0 && glyphs[0].GlyphId != 0;
+        }
+        catch (ConversionException)
+        {
+            ok = false;
+        }
+        _glyphSupport[key] = ok;
+        return ok;
+    }
+
+    /// <summary>按文件名在本机字体目录加载字体（粗体/斜体均为常规，不做样式合成）；找不到返回 null。</summary>
+    private FontSource? TryLoadFontFile(string fileName, string familyName)
+    {
+        if (_fontFileCache.TryGetValue(fileName, out FontSource? cached))
+            return cached;
+
+        FontSource? found = null;
+        foreach (string dir in _directories)
+        {
+            string path = Path.Combine(dir, fileName);
+            if (!File.Exists(path))
+            {
+                // Linux 区分大小写：在目录列表里按不区分大小写匹配
+                string? match = GetDirectoryFontFiles()
+                    .FirstOrDefault(f => string.Equals(f, fileName, StringComparison.OrdinalIgnoreCase));
+                if (match is null) continue;
+                path = Path.Combine(dir, match);
+                if (!File.Exists(path)) continue;
+            }
+            try
+            {
+                found = new FontSource(familyName, File.ReadAllBytes(path), 0);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                found = null;
+            }
+            break;
+        }
+        _fontFileCache[fileName] = found;
+        return found;
     }
 
     /// <summary>目标字体是否包含常用中文字形（以「中」的整形结果是否为 .notdef 判定，结果按字体缓存）。</summary>
@@ -263,7 +478,11 @@ internal sealed class FontResolver : IDisposable
         // 去掉 "SimHei (Body)" 等装饰后缀
         int paren = s.IndexOf('(');
         if (paren > 0) s = s[..paren].Trim();
-        return s.Replace(" ", "", StringComparison.Ordinal);
+        // 家族名会拼成字体文件名参与查找，剔除路径分隔符以防不可信 docx 的字体名穿越字体目录。
+        return s.Replace(" ", "", StringComparison.Ordinal)
+                .Replace("/", "", StringComparison.Ordinal)
+                .Replace("\\", "", StringComparison.Ordinal)
+                .Replace(":", "", StringComparison.Ordinal);
     }
 
     /// <summary>把家族名展开为按优先级排列的候选字体文件名（含粗/斜体变体与目录内同名文件）。</summary>
@@ -344,7 +563,10 @@ internal sealed class FontResolver : IDisposable
             // 请求斜体但选中的文件本身不是斜体（如 SimHei / SimSun 没有斜体变体）时标记合成斜体，
             // 由 PDF 写入器做文本矩阵斜切；字体自身带斜体（ariali.ttf 等）或未请求斜体则不需要。
             bool syntheticItalic = italic && !HasItalicGlyphs(data, faceIndex);
-            return new FontSource(family, data, faceIndex, bold, italic, syntheticItalic);
+            // 请求粗体但选中的文件本身不是粗体（SimHei / SimSun 等没有粗体变体文件）时标记合成粗体，
+            // 由 PDF 写入器以文本渲染模式 2（填充+描边）加粗；字体自带粗体（msyhbd / arialbd 等）不叠加。
+            bool syntheticBold = bold && !HasBoldGlyphs(data, faceIndex);
+            return new FontSource(family, data, faceIndex, bold, italic, syntheticItalic, syntheticBold);
         }
         return null;
     }
@@ -359,6 +581,20 @@ internal sealed class FontResolver : IDisposable
         if (parsed.IsItalic) return true;
         return parsed.PostScriptName.Contains("Italic", StringComparison.OrdinalIgnoreCase) ||
                parsed.PostScriptName.Contains("Oblique", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// 字体文件是否自带粗体字形：看 head.macStyle / OS/2.fsSelection 的粗体位，兼看 PostScript 名含 Bold/Heavy/Black。
+    /// 样式位是权威依据（msyhbd.ttc / arialbd.ttf / Dengb.ttf 均带 bit），名称仅作补充。
+    /// </summary>
+    private static bool HasBoldGlyphs(byte[] data, int faceIndex)
+    {
+        TrueTypeFont parsed = TrueTypeFont.Parse(data, faceIndex, requireCmap: false);
+        if (parsed.IsBold) return true;
+        string ps = parsed.PostScriptName;
+        return ps.Contains("Bold", StringComparison.OrdinalIgnoreCase) ||
+               ps.Contains("Heavy", StringComparison.OrdinalIgnoreCase) ||
+               ps.EndsWith("Black", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>

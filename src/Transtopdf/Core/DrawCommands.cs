@@ -42,6 +42,13 @@ public sealed class FontSource
     /// </summary>
     public bool SyntheticItalic { get; }
 
+    /// <summary>
+    /// 调用方请求粗体、但选中的字体文件本身不是粗体（如 SimHei / SimSun / 华文仿宋没有粗体变体）时为 true。
+    /// 写入器据此做合成粗体（PDF 文本渲染模式 2 填充+描边）；字体自带粗体字形（msyhbd/Arial Bold 等）时为 false，
+    /// 与 SyntheticItalic 同理避免二次加粗。
+    /// </summary>
+    public bool SyntheticBold { get; }
+
     /// <summary>基于字体字节的稳定标识，用于按字体分组与生成子集标签。</summary>
     public string Key => _key;
 
@@ -49,7 +56,7 @@ public sealed class FontSource
     public string SubsetTag => _subsetTag;
 
     public FontSource(string familyName, byte[] data, int faceIndex = 0, bool bold = false, bool italic = false,
-        bool syntheticItalic = false)
+        bool syntheticItalic = false, bool syntheticBold = false)
     {
         if (string.IsNullOrWhiteSpace(familyName))
             throw new ArgumentException("字体名称不能为空。", nameof(familyName));
@@ -64,6 +71,7 @@ public sealed class FontSource
         Bold = bold;
         Italic = italic;
         SyntheticItalic = syntheticItalic;
+        SyntheticBold = syntheticBold;
 
         byte[] hash = SHA256.HashData(data);
         _key = Convert.ToHexString(hash.AsSpan(0, 8)) + ":" + faceIndex.ToString(System.Globalization.CultureInfo.InvariantCulture);

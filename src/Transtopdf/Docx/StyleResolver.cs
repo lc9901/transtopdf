@@ -53,6 +53,11 @@ internal sealed class ResolvedParagraph
     public bool PageBreakBefore { get; set; }
     /// <summary>是否对齐文档行网格（w:snapToGrid，缺省 true；仅在节声明了行网格时生效）。</summary>
     public bool SnapToGrid { get; set; } = true;
+    /// <summary>段落四边边框（w:pBdr）；null 表示无边框。</summary>
+    public ParagraphBorder? BorderTop { get; set; }
+    public ParagraphBorder? BorderBottom { get; set; }
+    public ParagraphBorder? BorderLeft { get; set; }
+    public ParagraphBorder? BorderRight { get; set; }
     public NumberingRef? Numbering { get; set; }
     public double DefaultTabStop { get; set; } = 36;
     public List<TabStopDef> TabStops { get; set; } = new();
@@ -85,6 +90,10 @@ internal sealed class StyleResolver
             KeepLines = _styles.DefaultParagraph.KeepLines,
             PageBreakBefore = _styles.DefaultParagraph.PageBreakBefore,
             SnapToGrid = _styles.DefaultParagraph.SnapToGrid,
+            BorderTop = _styles.DefaultParagraph.BorderTop,
+            BorderBottom = _styles.DefaultParagraph.BorderBottom,
+            BorderLeft = _styles.DefaultParagraph.BorderLeft,
+            BorderRight = _styles.DefaultParagraph.BorderRight,
             TabStops = new List<TabStopDef>(_styles.DefaultParagraph.TabStops),
         };
 
@@ -136,6 +145,10 @@ internal sealed class StyleResolver
             KeepLines = p.KeepLines,
             PageBreakBefore = p.PageBreakBefore,
             SnapToGrid = p.SnapToGrid ?? true,
+            BorderTop = p.BorderTop,
+            BorderBottom = p.BorderBottom,
+            BorderLeft = p.BorderLeft,
+            BorderRight = p.BorderRight,
             Numbering = p.Numbering,
             DefaultTabStop = p.DefaultTabStop > 0 ? p.DefaultTabStop : 36,
             TabStops = p.TabStops,
@@ -204,17 +217,22 @@ internal sealed class StyleResolver
         if (delta.SpaceAfterAuto.HasValue) target.SpaceAfterAuto = delta.SpaceAfterAuto;
         if (delta.SpaceBeforeLines.HasValue) target.SpaceBeforeLines = delta.SpaceBeforeLines;
         if (delta.SpaceAfterLines.HasValue) target.SpaceAfterLines = delta.SpaceAfterLines;
-        if (delta.LineSpacing != 1.0 || delta.LineSpacingExact || delta.LineSpacingAtLeast)
+        if (delta.LineSpacingSet || delta.LineSpacing != 1.0 || delta.LineSpacingExact || delta.LineSpacingAtLeast)
         {
             target.LineSpacing = delta.LineSpacing;
             target.LineSpacingExact = delta.LineSpacingExact;
             target.LineSpacingAtLeast = delta.LineSpacingAtLeast;
+            target.LineSpacingSet = delta.LineSpacingSet;
         }
         if (delta.OutlineLevel.HasValue) target.OutlineLevel = delta.OutlineLevel.Value;
         if (delta.KeepNext) target.KeepNext = true;
         if (delta.KeepLines) target.KeepLines = true;
         if (delta.PageBreakBefore) target.PageBreakBefore = true;
         if (delta.SnapToGrid.HasValue) target.SnapToGrid = delta.SnapToGrid;
+        if (delta.BorderTop is not null) target.BorderTop = delta.BorderTop;
+        if (delta.BorderBottom is not null) target.BorderBottom = delta.BorderBottom;
+        if (delta.BorderLeft is not null) target.BorderLeft = delta.BorderLeft;
+        if (delta.BorderRight is not null) target.BorderRight = delta.BorderRight;
         if (delta.Numbering is not null) target.Numbering = delta.Numbering;
         if (delta.TabStops.Count > 0) target.TabStops = new List<TabStopDef>(delta.TabStops);
     }

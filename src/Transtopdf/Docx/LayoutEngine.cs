@@ -21,6 +21,7 @@ internal sealed partial class LayoutEngine
     private readonly Dictionary<(ResolvedRun Run, bool EastAsian), FontSource> _fontCache = new();
 
     private int _currentPageNumber;
+    private string _currentPageNumberFormat = "decimal";
     private int _currentPageIndex;
     private int _knownTotalPages;
     private List<PageBuilder> _pages = new();
@@ -28,10 +29,11 @@ internal sealed partial class LayoutEngine
     private List<int> _pageNumbers = new();
     private readonly Dictionary<string, (int PageIndex, double Top) > _bookmarks = new(StringComparer.Ordinal);
     /// <summary>
-    /// 书签名 → 所在页的显示页号（考虑分节起始页码）。PAGEREF 域求值依赖它：
+    /// 书签名 →（显示页号、该页所属节的页码格式）。PAGEREF 域求值依赖它：
     /// 第一遍布局时字典为空（目录位于书签之前），域回落缓存，布局结束后写入第一遍结果供第二遍使用。
+    /// 节格式必须在第一遍末尾同时缓存，否则第二遍排到目录页时目标页尚未建入 _pageSectionIndex。
     /// </summary>
-    private readonly Dictionary<string, int> _bookmarkPageNumbers = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (int Number, string Format)> _bookmarkPageNumbers = new(StringComparer.Ordinal);
     private List<List<PdfLinkAnnotation>> _pageAnnotations = new();
     /// <summary>正文标题段落对应的 PDF 大纲条目（按文档顺序，第二遍布局结果为准）。</summary>
     private readonly List<PdfOutlineItem> _outlines = new();
@@ -195,8 +197,56 @@ internal sealed partial class LayoutEngine
         foreach (var (name, dest) in _bookmarks)
         {
             if (dest.PageIndex >= 0 && dest.PageIndex < _pageNumbers.Count)
-                _bookmarkPageNumbers[name] = _pageNumbers[dest.PageIndex];
+                _bookmarkPageNumbers[name] = (_pageNumbers[dest.PageIndex],
+                    PageNumberFormatForPage(dest.PageIndex));
         }
+    }
+
+    /// <summary>同步当前页码及其所属节的显示格式（w:pgNumType@w:fmt）。</summary>
+    private void SetCurrentPage(int pageNumber, string format)
+    {
+        _currentPageNumber = pageNumber;
+        _currentPageNumberFormat = format;
+    }
+
+    /// <summary>取某页所属节的页码格式；索引越界时回落十进制。</summary>
+    private string PageNumberFormatForPage(int pageIndex)
+        => pageIndex >= 0 && pageIndex < _pageSectionIndex.Count &&
+           _pageSectionIndex[pageIndex] >= 0 && _pageSectionIndex[pageIndex] < _model.Sections.Count
+            ? _model.Sections[_pageSectionIndex[pageIndex]].PageNumberFormat
+            : "decimal";
+
+    /// <summary>
+    /// 按域指令中的 \* 格式开关（优先）或节页码格式输出显示页码。
+    /// Word 通用域开关区分大小写：\* ROMAN 大写罗马、\* roman 小写罗马、\* ALPHABETIC/alphabetic 字母、\* ARABIC 阿拉伯数字。
+    /// </summary>
+    private static string FormatPageNumber(int number, string sectionFormat, string instruction)
+    {
+        if (number <= 0) return number.ToString(Inv);
+        string format = ParseFieldFormatSwitch(instruction) ?? sectionFormat;
+        return NoteFormatter.Format(number, format);
+    }
+
+    private static string? ParseFieldFormatSwitch(string instruction)
+    {
+        int i = 0;
+        while ((i = instruction.IndexOf("\\*", i, StringComparison.Ordinal)) >= 0)
+        {
+            i += 2;
+            while (i < instruction.Length && char.IsWhiteSpace(instruction[i])) i++;
+            int start = i;
+            while (i < instruction.Length && char.IsLetter(instruction[i])) i++;
+            if (i > start)
+            {
+                string sw = instruction[start..i];
+                if (sw == "ROMAN") return "upperRoman";
+                if (sw == "roman") return "lowerRoman";
+                if (sw == "ALPHABETIC") return "upperLetter";
+                if (sw == "alphabetic") return "lowerLetter";
+                if (sw.Equals("ARABIC", StringComparison.OrdinalIgnoreCase)) return "decimal";
+            }
+        }
+        return null;
     }
 
     private void NewPage(SectionModel section, int sectionIndex, int pageNumber, bool firstPageOfSection = false)
@@ -208,7 +258,7 @@ internal sealed partial class LayoutEngine
         _pageSectionIndex.Add(sectionIndex);
         _pageNumbers.Add(pageNumber);
         _currentPageIndex = _pages.Count - 1;
-        _currentPageNumber = pageNumber;
+        SetCurrentPage(pageNumber, section.PageNumberFormat);
         // 页眉高于上边距时（WPS/Word 行为）正文整体下移到页眉底部之下
         _pages[^1].ContentTop = MeasureHeaderPushedTop(section, pageNumber, firstPageOfSection);
     }
@@ -425,6 +475,9 @@ internal sealed partial class LayoutEngine
             case RunNode run:
                 AddTextPieces(pieces, run.Text, _styles.ResolveRun(run.Properties, paragraph), link);
                 break;
+            case SymbolNode symbol:
+                ExpandSymbol(symbol, paragraph, pieces, link);
+                break;
             case TabNode tab:
                 pieces.Add(new AtomicPiece
                 {
@@ -503,17 +556,20 @@ internal sealed partial class LayoutEngine
         switch (name)
         {
             case "NUMPAGES":
-                AddTextPieces(pieces, (_knownTotalPages > 0 ? _knownTotalPages : 1).ToString(Inv),
-                    FieldResultRun(field, paragraph), link);
+                AddTextPieces(pieces, FormatPageNumber(_knownTotalPages > 0 ? _knownTotalPages : 1,
+                    "decimal", field.Instruction), FieldResultRun(field, paragraph), link);
                 return;
             case "PAGE":
-                AddTextPieces(pieces, _currentPageNumber.ToString(Inv), FieldResultRun(field, paragraph), link);
+                AddTextPieces(pieces, FormatPageNumber(_currentPageNumber, _currentPageNumberFormat,
+                    field.Instruction), FieldResultRun(field, paragraph), link);
                 return;
             case "PAGEREF":
                 string? bookmark = tokens.Length > 1 ? TrimFieldToken(tokens[1]) : null;
-                if (bookmark is not null && _bookmarkPageNumbers.TryGetValue(bookmark, out int bookmarkPage))
+                if (bookmark is not null && _bookmarkPageNumbers.TryGetValue(bookmark, out var bookmarkPage))
                 {
-                    AddTextPieces(pieces, bookmarkPage.ToString(Inv), FieldResultRun(field, paragraph), link);
+                    AddTextPieces(pieces, FormatPageNumber(bookmarkPage.Number,
+                        bookmarkPage.Format, field.Instruction),
+                        FieldResultRun(field, paragraph), link);
                     return;
                 }
                 break;
@@ -673,6 +729,33 @@ internal sealed partial class LayoutEngine
 
     private static bool IsWordChar(char c)
         => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
+
+    /// <summary>
+    /// 符号字符（w:sym）：按 FontResolver.ResolveSymbol 选择符号字体（PUA 原码位）或 Unicode 映射字符 + 系统符号字体；
+    /// 无法渲染时告警一次并跳过（与「不静默失败」约定一致，避免输出 .notdef 方块）。
+    /// </summary>
+    private void ExpandSymbol(SymbolNode symbol, ResolvedParagraph paragraph, List<AtomicPiece> pieces,
+        LinkTarget? link)
+    {
+        var run = _styles.ResolveRun(symbol.Properties, paragraph);
+        FontResolver.SymbolResolution? resolution = _fonts.ResolveSymbol(symbol.Font, symbol.CodePoint);
+        if (resolution is null)
+        {
+            WarnOnce($"符号字体 {symbol.Font} 缺失且码位 0x{symbol.CodePoint:X4} 无 Unicode 等价映射，已跳过该符号。");
+            return;
+        }
+        var (font, text) = resolution.Value;
+        var glyphs = _fonts.Shape(text, font);
+        pieces.Add(new AtomicPiece
+        {
+            Text = text,
+            Run = run,
+            Font = font,
+            Glyphs = glyphs,
+            Width = _fonts.MeasureWidth(glyphs, font, RunDrawSize(run)),
+            Link = link,
+        });
+    }
 
     /// <summary>上标按 65% 字号排版（与 Word 视觉一致），其余按原字号。</summary>
     private static double RunDrawSize(ResolvedRun run) => run.Superscript ? run.FontSize * 0.65 : run.FontSize;
@@ -1069,6 +1152,19 @@ internal sealed partial class LayoutEngine
         var breaker = new ParagraphLineBreaker(this, pieces, resolved, avail, maxImageHeight);
         double estimateHeight = EstimateLineHeight(resolved, section, gridActive);
         int lineIndex = 0;
+        // 段落边框（w:pBdr）需要首行与末行的页面/坐标：首行确定顶边与左右竖线起点，末行确定底边
+        PageBuilder? firstLinePage = null;
+        PageBuilder? lastLinePage = null;
+        double firstLineTop = 0, firstLineLeft = 0, firstLineRight = 0;
+        double lastLineBottom = 0, lastLineLeft = 0, lastLineRight = 0;
+
+        double FinishParagraphBorders(double endTopY)
+        {
+            if (firstLinePage is not null && lastLinePage is not null)
+                DrawParagraphBorders(resolved, firstLinePage, firstLineTop, firstLineLeft, firstLineRight,
+                    lastLinePage, lastLineBottom, lastLineLeft, lastLineRight);
+            return endTopY;
+        }
 
         while (true)
         {
@@ -1109,7 +1205,7 @@ internal sealed partial class LayoutEngine
                     (contentLeft, contentWidth) = CurrentColumn;
                 }
                 topY = CurrentPage.ContentTop;
-                if (!hasFollowingLine) return topY;
+                if (!hasFollowingLine) return FinishParagraphBorders(topY);
                 lineIndex++;
                 continue;
             }
@@ -1140,6 +1236,16 @@ internal sealed partial class LayoutEngine
             }
 
             double lineX = bandLeft + leftIndent + (lineIndex == 0 ? resolved.FirstLineIndent : 0);
+            // 段落边框范围：从段落左缩进边界到右缩进边界（首行缩进不改变边框横向范围）
+            double borderLeftX = bandLeft + leftIndent;
+            double borderRightX = bandLeft + Math.Max(leftIndent + 1, bandWidth - resolved.RightIndent);
+            if (firstLinePage is null)
+            {
+                firstLinePage = CurrentPage;
+                firstLineTop = topY;
+                firstLineLeft = borderLeftX;
+                firstLineRight = borderRightX;
+            }
             double remaining = Math.Max(0, bandWidth - leftIndent - resolved.RightIndent - line.Width);
             double alignmentOffset = resolved.Alignment switch
             {
@@ -1162,6 +1268,10 @@ internal sealed partial class LayoutEngine
             double baselineOffset = ResolveBaselineOffset(line, resolved, section, lineHeight, gridActive);
             DrawLine(line, lineX + alignmentOffset, topY, lineHeight, section, baselineOffset);
             topY += lineHeight;
+            lastLinePage = CurrentPage;
+            lastLineBottom = topY;
+            lastLineLeft = borderLeftX;
+            lastLineRight = borderRightX;
             lineIndex++;
 
             // 分隔符始终生效：段落以分页符/分栏符结束时，后续块直接落在新页/新栏顶部，不再叠加段后间距
@@ -1169,7 +1279,7 @@ internal sealed partial class LayoutEngine
             {
                 AdvanceFlow(out contentLeft, out contentWidth);
                 topY = CurrentPage.ContentTop;
-                if (!hasFollowingLine) return topY;
+                if (!hasFollowingLine) return FinishParagraphBorders(topY);
                 continue;
             }
             if (allowPageBreak && line.PageBreakAfter)
@@ -1177,11 +1287,49 @@ internal sealed partial class LayoutEngine
                 ForceNewPage();
                 (contentLeft, contentWidth) = CurrentColumn;
                 topY = CurrentPage.ContentTop;
-                if (!hasFollowingLine) return topY;
+                if (!hasFollowingLine) return FinishParagraphBorders(topY);
             }
         }
 
-        return topY + effectiveSpaceAfter;
+        return FinishParagraphBorders(topY) + effectiveSpaceAfter;
+    }
+
+    /// <summary>
+    /// 绘制段落四边边框（w:pBdr）。横边线与段落文本区同宽（左缩进到右缩进）；
+    /// 底边线中心位于段落下边界下方 space + 线宽/2、顶边线中心位于段首行上方 space + 线宽/2，
+    /// 使线外沿与文字距离为 w:space（与 Word/WPS 的段落边框内间距一致）。
+    /// 段落跨页/跨栏时：顶边画在首行所在页、底边画在末行所在页，左右竖线不跨页绘制（避免竖线伸入页边）。
+    /// 坐标为 top 坐标系（距页顶向下），写入时转换为 PDF 左下原点坐标系。
+    /// </summary>
+    private void DrawParagraphBorders(ResolvedParagraph resolved,
+        PageBuilder firstPage, double firstTop, double firstLeft, double firstRight,
+        PageBuilder lastPage, double lastBottom, double lastLeft, double lastRight)
+    {
+        if (resolved.BorderTop is { Present: true } topBorder)
+        {
+            double y = firstPage.Height - (firstTop - topBorder.Space - topBorder.Width / 2);
+            firstPage.Commands.Add(new DrawLineCommand(firstLeft, y, firstRight, y, topBorder.Color, topBorder.Width));
+        }
+        if (resolved.BorderBottom is { Present: true } bottomBorder)
+        {
+            double y = lastPage.Height - (lastBottom + bottomBorder.Space + bottomBorder.Width / 2);
+            lastPage.Commands.Add(new DrawLineCommand(lastLeft, y, lastRight, y, bottomBorder.Color, bottomBorder.Width));
+        }
+        if (!ReferenceEquals(firstPage, lastPage)) return;
+        if (resolved.BorderLeft is { Present: true } leftBorder)
+        {
+            double x = firstLeft - leftBorder.Space - leftBorder.Width / 2;
+            double lineTop = firstPage.Height - (firstTop - leftBorder.Space);
+            double lineBottom = firstPage.Height - (lastBottom + leftBorder.Space);
+            firstPage.Commands.Add(new DrawLineCommand(x, lineBottom, x, lineTop, leftBorder.Color, leftBorder.Width));
+        }
+        if (resolved.BorderRight is { Present: true } rightBorder)
+        {
+            double x = firstRight + rightBorder.Space + rightBorder.Width / 2;
+            double lineTop = firstPage.Height - (firstTop - rightBorder.Space);
+            double lineBottom = firstPage.Height - (lastBottom + rightBorder.Space);
+            firstPage.Commands.Add(new DrawLineCommand(x, lineBottom, x, lineTop, rightBorder.Color, rightBorder.Width));
+        }
     }
 
     /// <summary>
@@ -1436,6 +1584,7 @@ internal sealed partial class LayoutEngine
             double pieceBaselineY = baselinePdfY + SuperscriptRaise(piece.Run);
             bool compatible = runX.HasValue && runFont!.Key == font.Key
                 && runStyle!.FontSize == piece.Run.FontSize
+                && runStyle.Bold == piece.Run.Bold
                 && runStyle.Italic == piece.Run.Italic
                 && runStyle.Superscript == piece.Run.Superscript
                 && runStyle.Color == piece.Run.Color
@@ -1705,6 +1854,7 @@ internal sealed partial class LayoutEngine
         var savedPages = _pages;
         int savedPageIndex = _currentPageIndex;
         int savedPageNumber = _currentPageNumber;
+        string savedPageNumberFormat = _currentPageNumberFormat;
         var savedColumns = _columns;
         int savedColumnIndex = _columnIndex;
         bool savedSuppressWrap = _suppressWrap;
@@ -1719,7 +1869,7 @@ internal sealed partial class LayoutEngine
                 if (page.Floats.Count == 0) continue;
                 _pages = new List<PageBuilder> { page };
                 _currentPageIndex = p;
-                _currentPageNumber = _pageNumbers[p];
+                SetCurrentPage(_pageNumbers[p], PageNumberFormatForPage(p));
 
                 var original = page.Commands;
                 var behind = new List<PendingFloat>();
@@ -1752,6 +1902,7 @@ internal sealed partial class LayoutEngine
             _pages = savedPages;
             _currentPageIndex = savedPageIndex;
             _currentPageNumber = savedPageNumber;
+            _currentPageNumberFormat = savedPageNumberFormat;
             _columns = savedColumns;
             _columnIndex = savedColumnIndex;
             _suppressWrap = savedSuppressWrap;
@@ -1934,6 +2085,7 @@ internal sealed partial class LayoutEngine
         int savedColumnIndex = _columnIndex;
         int savedPageIndex = _currentPageIndex;
         int savedPageNumber = _currentPageNumber;
+        string savedPageNumberFormat = _currentPageNumberFormat;
         bool savedSuppressNotes = _suppressNotes;
         bool savedSuppressWrap = _suppressWrap;
         try
@@ -1953,7 +2105,7 @@ internal sealed partial class LayoutEngine
             _pageSectionIndex = new List<int> { 0 };
             _pageNumbers = new List<int> { pageNumber };
             _currentPageIndex = 0;
-            _currentPageNumber = pageNumber;
+            SetCurrentPage(pageNumber, section.PageNumberFormat);
             double bottom = RenderHeaderFooterBlocks(header.Blocks, left, width, section.HeaderDistance, section);
             return Math.Max(section.MarginTop, bottom);
         }
@@ -1966,6 +2118,7 @@ internal sealed partial class LayoutEngine
             _columnIndex = savedColumnIndex;
             _currentPageIndex = savedPageIndex;
             _currentPageNumber = savedPageNumber;
+            _currentPageNumberFormat = savedPageNumberFormat;
             _suppressNotes = savedSuppressNotes;
             _suppressWrap = savedSuppressWrap;
         }
@@ -2004,6 +2157,7 @@ internal sealed partial class LayoutEngine
         int savedColumnIndex = _columnIndex;
         int savedPageIndex = _currentPageIndex;
         int savedPageNumber = _currentPageNumber;
+        string savedPageNumberFormat = _currentPageNumberFormat;
         int savedTotalPages = _knownTotalPages;
         bool savedSuppressNotes = _suppressNotes;
         bool savedSuppressWrap = _suppressWrap;
@@ -2030,7 +2184,7 @@ internal sealed partial class LayoutEngine
                     : isEven ? section.FooterEvenId ?? section.FooterDefaultId
                     : section.FooterDefaultId;
 
-                _currentPageNumber = pageNo;
+                SetCurrentPage(pageNo, section.PageNumberFormat);
                 _currentPageIndex = p;
                 _knownTotalPages = totalPages;
                 _pages = new List<PageBuilder> { savedPages[p] };
@@ -2060,6 +2214,7 @@ internal sealed partial class LayoutEngine
             _columns = savedColumns;
             _columnIndex = savedColumnIndex;
             _currentPageNumber = savedPageNumber;
+            _currentPageNumberFormat = savedPageNumberFormat;
             _currentPageIndex = savedPageIndex;
             _knownTotalPages = savedTotalPages;
             _suppressNotes = savedSuppressNotes;
@@ -2254,6 +2409,7 @@ internal sealed partial class LayoutEngine
         var savedPages = _pages;
         int savedPageIndex = _currentPageIndex;
         int savedPageNumber = _currentPageNumber;
+        string savedPageNumberFormat = _currentPageNumberFormat;
         bool savedSuppress = _suppressNotes;
         bool savedRendering = _renderingNotes;
         try
@@ -2267,7 +2423,7 @@ internal sealed partial class LayoutEngine
                 var section = _model.Sections[_pageSectionIndex[p]];
                 _pages = new List<PageBuilder> { page };
                 _currentPageIndex = p;
-                _currentPageNumber = _pageNumbers[p];
+                SetCurrentPage(_pageNumbers[p], PageNumberFormatForPage(p));
 
                 double areaHeight = MeasureNoteAreaHeight(page.Notes, page.ContentWidth);
                 double areaTop = page.ContentBottom - areaHeight;
@@ -2292,6 +2448,7 @@ internal sealed partial class LayoutEngine
             _pages = savedPages;
             _currentPageIndex = savedPageIndex;
             _currentPageNumber = savedPageNumber;
+            _currentPageNumberFormat = savedPageNumberFormat;
             _suppressNotes = savedSuppress;
             _renderingNotes = savedRendering;
             _currentNoteRenderNumber = 0;

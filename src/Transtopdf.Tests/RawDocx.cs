@@ -30,12 +30,19 @@ internal static class RawDocx
     /// </summary>
     public static MemoryStream Build(string bodyXml, string? footnotesXml = null,
         string? endnotesXml = null, string? settingsXml = null, string? sectionPropsXml = null,
-        string? stylesXml = null, string? themeXml = null)
+        string? stylesXml = null, string? themeXml = null, string? footerXml = null,
+        string? headerXml = null, string? fontTableXml = null)
     {
+        // footerXml 非空时给所有 sectPr（含内联分节符与末尾节）挂同一页脚部件，便于验证各节页码格式。
+        string footerRef = footerXml is not null
+            ? "<w:footerReference w:type=\"default\" r:id=\"rIdFooter\"/>" : "";
+        string body = footerXml is not null
+            ? bodyXml.Replace("<w:sectPr>", "<w:sectPr>" + footerRef, StringComparison.Ordinal)
+            : bodyXml;
         string documentXml =
             "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>" +
-            $"<w:document {Namespaces}><w:body>{bodyXml}" +
-            "<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/>" +
+            $"<w:document {Namespaces}><w:body>{body}" +
+            "<w:sectPr>" + footerRef + "<w:pgSz w:w=\"11906\" w:h=\"16838\"/>" +
             "<w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" " +
             "w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/>" +
             (sectionPropsXml ?? "") +
@@ -64,6 +71,15 @@ internal static class RawDocx
         if (themeXml is not null)
             contentTypes.Append("<Override PartName=\"/word/theme/theme1.xml\" ContentType=\"" +
                 "application/vnd.openxmlformats-officedocument.theme+xml\"/>");
+        if (footerXml is not null)
+            contentTypes.Append("<Override PartName=\"/word/footer1.xml\" ContentType=\"" +
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml\"/>");
+        if (headerXml is not null)
+            contentTypes.Append("<Override PartName=\"/word/header1.xml\" ContentType=\"" +
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml\"/>");
+        if (fontTableXml is not null)
+            contentTypes.Append("<Override PartName=\"/word/fontTable.xml\" ContentType=\"" +
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml\"/>");
         contentTypes.Append("</Types>");
 
         const string rootRels =
@@ -87,6 +103,13 @@ internal static class RawDocx
         if (settingsXml is not null) AddRel("settings.xml", "settings");
         if (stylesXml is not null) AddRel("styles.xml", "styles");
         if (themeXml is not null) AddRel("theme/theme1.xml", "theme");
+        if (footerXml is not null)
+            documentRels.Append("<Relationship Id=\"rIdFooter\" Type=\"" + RelNs +
+                "/footer\" Target=\"footer1.xml\"/>");
+        if (headerXml is not null)
+            documentRels.Append("<Relationship Id=\"rIdHeader\" Type=\"" + RelNs +
+                "/header\" Target=\"header1.xml\"/>");
+        if (fontTableXml is not null) AddRel("fontTable.xml", "fontTable");
         documentRels.Append("</Relationships>");
 
         var stream = new MemoryStream();
@@ -100,8 +123,12 @@ internal static class RawDocx
             if (settingsXml is not null) WriteEntry(zip, "word/settings.xml", settingsXml);
             if (stylesXml is not null) WriteEntry(zip, "word/styles.xml", stylesXml);
             if (themeXml is not null) WriteEntry(zip, "word/theme/theme1.xml", themeXml);
+            if (footerXml is not null) WriteEntry(zip, "word/footer1.xml", footerXml);
+            if (headerXml is not null) WriteEntry(zip, "word/header1.xml", headerXml);
+            if (fontTableXml is not null) WriteEntry(zip, "word/fontTable.xml", fontTableXml);
             if (footnotesXml is not null || endnotesXml is not null || settingsXml is not null ||
-                stylesXml is not null || themeXml is not null)
+                stylesXml is not null || themeXml is not null || footerXml is not null ||
+                headerXml is not null || fontTableXml is not null)
                 WriteEntry(zip, "word/_rels/document.xml.rels", documentRels.ToString());
         }
         stream.Position = 0;

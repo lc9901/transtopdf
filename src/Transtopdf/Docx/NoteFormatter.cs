@@ -3,7 +3,7 @@ using System.Text;
 
 namespace Transtopdf.Docx;
 
-/// <summary>脚注/尾注编号格式化：覆盖 OOXML w:numFmt 的常用取值（十进制、罗马、字母、中文计数）。</summary>
+/// <summary>脚注/尾注/节页码编号格式化：覆盖 OOXML w:numFmt / w:pgNumType@w:fmt 的常用取值（十进制、罗马、字母、中文计数）。</summary>
 internal static class NoteFormatter
 {
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
@@ -11,15 +11,15 @@ internal static class NoteFormatter
     public static string Format(int number, string? format)
     {
         if (number <= 0) return "";
-        return (format ?? "decimal").Trim() switch
+        return (format ?? "decimal").Trim().ToLowerInvariant() switch
         {
-            "decimal" or "decimalHalfWidth" or "" => number.ToString(Inv),
-            "decimalZero" => number.ToString("00", Inv),
-            "lowerRoman" => ToRoman(number).ToLowerInvariant(),
-            "upperRoman" => ToRoman(number),
-            "lowerLetter" => ToLetters(number).ToLowerInvariant(),
-            "upperLetter" => ToLetters(number),
-            "chineseCounting" or "chineseCountingThousand" or "ideographDigital" => ToChinese(number),
+            "decimal" or "decimalhalfwidth" or "" => number.ToString(Inv),
+            "decimalzero" => number.ToString("00", Inv),
+            "lowerroman" => ToRoman(number).ToLowerInvariant(),
+            "upperroman" => ToRoman(number),
+            "lowerletter" => ToLetters(number).ToLowerInvariant(),
+            "upperletter" => ToLetters(number),
+            "chinesecounting" or "chinesecountingthousand" or "ideographdigital" => ToChinese(number),
             "none" => "",
             _ => number.ToString(Inv),
         };

@@ -866,6 +866,7 @@ internal sealed class MarkdownLayoutEngine
 
             if (groupFont is not null &&
                 (groupFont.Key != piece.Font.Key || groupFont.SyntheticItalic != piece.Font.SyntheticItalic ||
+                 groupFont.SyntheticBold != piece.Font.SyntheticBold ||
                  groupSize != piece.Size || groupColor != piece.Color))
             {
                 FlushGroup();

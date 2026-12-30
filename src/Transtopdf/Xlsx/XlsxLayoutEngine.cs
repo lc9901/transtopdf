@@ -837,7 +837,8 @@ internal sealed class XlsxLayoutEngine
             foreach (var piece in line)
             {
                 if (runFont is not null && (runFont.Key != piece.Font.Key ||
-                                            runFont.SyntheticItalic != piece.Font.SyntheticItalic))
+                                            runFont.SyntheticItalic != piece.Font.SyntheticItalic ||
+                                            runFont.SyntheticBold != piece.Font.SyntheticBold))
                 {
                     double completedWidth = runWidth;
                     Flush();
@@ -968,7 +969,8 @@ internal sealed class XlsxLayoutEngine
         foreach (var piece in pieces)
         {
             if (runFont is not null && (runFont.Key != piece.Font.Key ||
-                                        runFont.SyntheticItalic != piece.Font.SyntheticItalic)) Flush();
+                                        runFont.SyntheticItalic != piece.Font.SyntheticItalic ||
+                                        runFont.SyntheticBold != piece.Font.SyntheticBold)) Flush();
             runFont = piece.Font;
             runText.Append(piece.Text);
             runGlyphs.AddRange(piece.Glyphs);

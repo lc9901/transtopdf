@@ -14,6 +14,7 @@
 | `word/styles.xml` | 段落/字符/表格/编号样式，`basedOn` 继承链 |
 | `word/numbering.xml` | `abstractNum` / `num` / `lvl`，多级编号与项目符号 |
 | `word/theme/theme1.xml` | 主题字体与配色，中文字体回退依据 |
+| `word/fontTable.xml` | 字体声明表，`w:font/w:altName` 作为本机缺失该字体时的替代字体别名 |
 | `word/settings.xml` | `evenAndOddHeaders`、`defaultTabStop`、`compat` 兼容开关 |
 | `word/header*.xml` / `word/footer*.xml` | 由 `w:headerReference` / `w:footerReference` 按 `r:id` 关联 |
 | `word/footnotes.xml` / `endnotes.xml` / `comments.xml` | 脚注、尾注、批注 |
@@ -26,13 +27,14 @@
 
 | 类别 | 元素 | 处理要点 |
 |---|---|---|
-| 段落/run | `w:p` / `w:r` / `w:rPr` / `w:pPr` | 样式继承顺序：默认样式 → `basedOn` 链 → 段落样式 → 直接 `pPr` → 字符样式 → 直接 `rPr`。`w:rFonts` 的西文槽（`ascii`/`hAnsi`，及 `asciiTheme`/`hAnsiTheme`）与东亚槽（`eastAsia`/`eastAsiaTheme`）分别保存为 `AsciiFont`/`EastAsiaFont`，主题引用经 `word/theme/theme1.xml` 的 `a:fontScheme` 解析（`a:ea` 为空时按 `script="Hans"` 回退）；布局按 `TextScript.IsEastAsian` 分段用 `FontResolver.ResolveForScript` 取字体。`w:b`/`w:i` 带 `BoldSet`/`ItalicSet`，允许 `w:val="0"` 覆盖样式继承。段距：`w:beforeAutospacing`/`afterAutospacing` 为真时按 `默认字号 × 7/12`（模型 `SpaceBeforeIsAuto`/`SpaceAfterIsAuto`）；`w:beforeLines`/`afterLines`（百分之一行 × 1.2em，0 视为未指定）优先于 `before`/`after`；相邻段落一侧自动段距与另一侧显式段距相接时丢弃自动侧（段距折叠），换页到新区域时丢弃段前距。斜体：`w:i` 传到 `FontSource.SyntheticItalic`（字体无斜体变体时写入器合成斜切），`DrawLine`/`Flush` 合并相邻 run 时比较 `Italic` 与 `Font.Key`，直体与斜体不得合并 |
-| 表格 | `w:tbl` | `tblGrid`/`gridCol` 定宽；`gridSpan` 横合并、`vMerge` 纵合并；`tblHeader` 跨页重复表头、`cantSplit` 行不拆页；`tc` 内可递归嵌套段落与表格；未设 `cantSplit` 且非 `trHeight hRule="exact"` 的行超高时按段落行跨页/跨栏拆分续排（1.11 已实现，嵌套表格整体不拆）；表格上方无额外间距；行高 = 内容高 + `RowBorderAllowance`（优先内部横线宽度，否则上下外框宽），单元格内容起点与拆分行首片段同样下缩该厚度；单元格段落参与行网格（仅当节有 `w:docGrid` 且段落 `snapToGrid` 未关，页眉页脚/文本框不参与） |
-| 节与页面 | `w:sectPr` | 纸型、方向、页边距、装订线、分栏 `w:cols`（`num`/`space`/`equalWidth`/`sep`/`w:col`，1.7 已实现等宽分栏）、文档网格 `w:docGrid`（`type`/`linePitch`/`charSpace`，1.9 已实现行网格吸附，字符网格未实现）、`pgNumType` 起始页码；`w:titlePg` 首页不同 |
-| 页眉页脚 | `headerReference` / `footerReference` | 页眉页脚内部也走同一套段落/表格/图片渲染管线；页眉实际底边超过上边距时下推正文起点（`MeasureHeaderPushedTop`） |
+| 段落/run | `w:p` / `w:r` / `w:rPr` / `w:pPr` | 样式继承顺序：默认样式 → `basedOn` 链 → 段落样式 → 直接 `pPr` → 字符样式 → 直接 `rPr`。`w:rFonts` 的西文槽（`ascii`/`hAnsi`，及 `asciiTheme`/`hAnsiTheme`）与东亚槽（`eastAsia`/`eastAsiaTheme`）分别保存为 `AsciiFont`/`EastAsiaFont`，主题引用经 `word/theme/theme1.xml` 的 `a:fontScheme` 解析（`a:ea` 为空时按 `script="Hans"` 回退）；布局按 `TextScript.IsEastAsian` 分段用 `FontResolver.ResolveForScript` 取字体。`w:b`/`w:i` 带 `BoldSet`/`ItalicSet`，允许 `w:val="0"` 覆盖样式继承。段距：`w:beforeAutospacing`/`afterAutospacing` 为真时按 `默认字号 × 7/12`（模型 `SpaceBeforeIsAuto`/`SpaceAfterIsAuto`）；`w:beforeLines`/`afterLines`（百分之一行 × 1.2em，0 视为未指定）优先于 `before`/`after`；相邻段落一侧自动段距与另一侧显式段距相接时丢弃自动侧（段距折叠），换页到新区域时丢弃段前距。行距：显式 `w:spacing@line` 由 `ParagraphProperties.LineSpacingSet` 标记覆盖样式继承值，**不得只凭 `LineSpacing == 1.0` 判未声明**——单倍 `line=240` 解析为 1.0，若被 Normal 样式的 1.5 倍盖掉，表格单元格行高会从 15.6pt 膨胀为 23.4pt，导致节尾空段落被挤出成空白页、整表被推跨页（2026-12-30 真实样本 `手工测试文档_03.docx`）。斜体：`w:i` 传到 `FontSource.SyntheticItalic`（字体无斜体变体时写入器合成斜切），`DrawLine`/`Flush` 合并相邻 run 时比较 `Italic` 与 `Font.Key`，直体与斜体不得合并 |
+| 表格 | `w:tbl` | `tblGrid`/`gridCol` 定宽；`gridSpan` 横合并、`vMerge` 纵合并；`tblHeader` 跨页重复表头、`cantSplit` 行不拆页；`tc` 内可递归嵌套段落与表格；未设 `cantSplit` 且非 `trHeight hRule="exact"` 的行超高时按段落行跨页/跨栏拆分续排（1.11 已实现，嵌套表格整体不拆）；表格上方无额外间距；行高 = 内容高 + `RowBorderAllowance`（优先内部横线宽度，否则上下外框宽），单元格内容起点与拆分行首片段同样下缩该厚度；单元格段落参与行网格（仅当节有 `w:docGrid` 且段落 `snapToGrid` 未关，页眉页脚/文本框不参与）；**`w:tcBorders` 未声明的边必须回落 `w:tblBorders` 对应边**（只有显式 `w:val="none"/"nil"` 才取消继承，否则局部单元格只写一条边会丢掉其余三边）；**`w:vMerge` 纵向合并区按列定位抑制内部横线，底纹与左右边框沿合并区连续，内容只在 restart 格绘制一次，合并区末行底边仍须绘制** |
+| 节与页面 | `w:sectPr` | 纸型、方向、页边距、装订线、分栏 `w:cols`（`num`/`space`/`equalWidth`/`sep`/`w:col`，1.7 已实现等宽分栏）、文档网格 `w:docGrid`（`type`/`linePitch`/`charSpace`，1.9 已实现行网格吸附，字符网格未实现）、`w:pgNumType` 起始页码与页码格式（`w:fmt`，如 `lowerRoman`/`upperRoman`/`lowerLetter`/`upperLetter`/`decimal`，作用于 `PAGE` 域及 `PAGEREF` 目标页；`PAGE` 域的 `\* roman`/`\* ROMAN`/`\* ALPHABETIC`/`\* alphabetic`/`\* ARABIC` 开关优先于节格式）；`w:titlePg` 首页不同 |
+| 页眉页脚 | `headerReference` / `footerReference` | 页眉页脚内部也走同一套段落/表格/图片渲染管线；页眉实际底边超过上边距时下推正文起点（`MeasureHeaderPushedTop`）；**节未声明某类型（default/first/even）的 `headerReference`/`footerReference` 时表示「链接到前一节」，解析阶段逐类型继承前一节同类型引用；显式引用（即使指向空部件）表示断开链接** |
 | 编号列表 | `w:numPr` + `numbering.xml` | 多级编号、中文数字、项目符号、悬挂缩进 |
 | 分页与保持 | `w:br type="page"` / `w:br type="column"`、`pageBreakBefore`、`keepNext`、`keepLines` | 布局引擎硬约束，不得忽略；分页符回到新页首栏，分栏符切到下一栏（末栏则换页首栏） |
-| 制表符/符号 | `w:tab`、`w:sym`、`w:br`、`w:noBreakHyphen` | `w:tabs` 决定落点，目录前导点依赖制表位 |
+| 制表符/符号 | `w:tab`、`w:sym`、`w:br`、`w:noBreakHyphen` | `w:tabs` 决定落点，目录前导点依赖制表位；`w:sym` 由 `SymbolNode` + `FontResolver.ResolveSymbol` 渲染（本机有 Wingdings/Wingdings 2/Webdings/Symbol 字体用原 PUA 码位；缺失时仅对 `F000–F0FF` 按映射表转 Unicode 等价字符 ⇒ ☑/⬜ 等再选 Segoe UI Symbol/MS Gothic 等含该字形的字体；无映射告警跳过，不得输出 `.notdef` 或普通字母） |
+| 段落边框 | `w:pPr/w:pBdr` | `top/bottom/left/right` 解析为 `ParagraphBorder(Present, Color, Width, Space)`（`sz`÷8=pt，`space` 夹 0..31，`val=none/nil` 无边框），默认样式 → 段落样式 → 直接 `pPr` 合并；首行上方/末行下方画横线（跨页左右竖线不连画），横线跨度为版心减去左右缩进；页眉段落的 `pBdr` 即页眉横线 |
 | 超链接/书签 | `w:hyperlink`、`w:bookmarkStart/End` | 输出 PDF 链接注释；内部 `w:anchor` 映射到书签目标 |
 | 域与目录 | `w:fldChar` / `w:instrText` / `w:fldSimple` / `w:sdt` | **优先渲染域缓存结果**（见第 3 节） |
 | 内嵌/浮动图 | `w:drawing`（`wp:inline` / `wp:anchor`）、`w:pict`（VML） | `wp:extent`、`a:srcRect`、`wp:effectExtent` 决定目标矩形；`wp:anchor` 的 `positionH`/`positionV` 决定绝对位置，`wp:wrapSquare`/`wp:wrapTopAndBottom`/`wp:wrapTight`/`wp:wrapThrough`、`dist*` 与 `behindDoc`/`relativeHeight` 决定环绕与层序（1.5 定位、1.8 环绕与层序已实现；`tight`/`through` 按矩形近似） |

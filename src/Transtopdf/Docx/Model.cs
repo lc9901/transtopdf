@@ -28,6 +28,11 @@ internal sealed class ParagraphProperties
     public double? SpaceAfterLines { get; set; }
     /// <summary>行距：自动行距时为倍数（缺省单倍），exact/atLeast 时为磅值（point）。</summary>
     public double LineSpacing { get; set; } = 1.0;
+    /// <summary>
+    /// pPr/rPr 是否显式声明过 w:spacing@line。用于让显式单倍行距（line=240 → 1.0）覆盖样式继承的多倍行距：
+    /// 仅凭 LineSpacing==1.0 无法区分「未声明」与「显式单倍」。
+    /// </summary>
+    public bool LineSpacingSet { get; set; }
     public bool LineSpacingExact { get; set; }
     public bool LineSpacingAtLeast { get; set; }
     /// <summary>w:outlineLvl（0..8 为大纲层级，9 表示正文）；null 表示未声明，可继承样式层级。</summary>
@@ -37,6 +42,11 @@ internal sealed class ParagraphProperties
     public bool PageBreakBefore { get; set; }
     /// <summary>w:snapToGrid：是否对齐文档网格；null 表示未声明（继承缺省 true）。</summary>
     public bool? SnapToGrid { get; set; }
+    /// <summary>段落四边边框（w:pBdr）；null 表示未声明（沿用样式继承值，显式 w:val="none/nil" 存 Present=false 以取消继承）。</summary>
+    public ParagraphBorder? BorderTop { get; set; }
+    public ParagraphBorder? BorderBottom { get; set; }
+    public ParagraphBorder? BorderLeft { get; set; }
+    public ParagraphBorder? BorderRight { get; set; }
     public NumberingRef? Numbering { get; set; }
     public double DefaultTabStop { get; set; } = 36;
     public List<TabStopDef> TabStops { get; set; } = new();
@@ -95,6 +105,12 @@ internal sealed record TableNode(TableProperties Properties, List<TableRowNode> 
 internal abstract record InlineNode;
 
 internal sealed record RunNode(RunProperties Properties, string Text) : InlineNode;
+
+/// <summary>
+/// 符号字符（w:sym）：Font 为 w:font 指定的符号字体家族名（如 Wingdings 2），CodePoint 为 w:char 的码位。
+/// 布局阶段优先用符号字体自身字形渲染，字体缺失时按映射表转 Unicode 等价字符（见 FontResolver.ResolveSymbol）。
+/// </summary>
+internal sealed record SymbolNode(string Font, int CodePoint, RunProperties Properties) : InlineNode;
 
 internal sealed record TabNode(RunProperties Properties) : InlineNode;
 
@@ -166,14 +182,25 @@ internal sealed record UnsupportedObjectNode(string Kind) : InlineNode;
 
 internal sealed record BorderInfo(bool Present, PdfColor Color, double Width);
 
+/// <summary>
+/// 段落边框（w:pBdr 的 top/bottom/left/right）：Present=false 表示显式取消除继承；
+/// Width 为线宽 pt（w:sz 为 1/8 pt），Space 为线到段落的距离 pt（w:space，0..31）。
+/// 边框样式（single/double/dashed 等）当前统一按实线绘制。
+/// </summary>
+internal sealed record ParagraphBorder(bool Present, PdfColor Color, double Width, double Space);
+
+/// <summary>
+/// 表格或单元格四边及内部边框；null 表示未声明（单元格未声明的边须回落表级边框），
+/// BorderInfo(Present=false) 表示显式 w:val="none"/"nil" 取消继承的边框。
+/// </summary>
 internal sealed class TableBorders
 {
-    public BorderInfo Top { get; set; } = new(false, PdfColor.Black, 0.5);
-    public BorderInfo Bottom { get; set; } = new(false, PdfColor.Black, 0.5);
-    public BorderInfo Left { get; set; } = new(false, PdfColor.Black, 0.5);
-    public BorderInfo Right { get; set; } = new(false, PdfColor.Black, 0.5);
-    public BorderInfo InsideH { get; set; } = new(false, PdfColor.Black, 0.5);
-    public BorderInfo InsideV { get; set; } = new(false, PdfColor.Black, 0.5);
+    public BorderInfo? Top { get; set; }
+    public BorderInfo? Bottom { get; set; }
+    public BorderInfo? Left { get; set; }
+    public BorderInfo? Right { get; set; }
+    public BorderInfo? InsideH { get; set; }
+    public BorderInfo? InsideV { get; set; }
 }
 
 internal sealed class TableProperties
@@ -237,6 +264,8 @@ internal sealed class SectionModel
     public List<double> ExplicitColumnWidths { get; set; } = new();
     public bool DifferentFirstPage { get; set; }
     public int? PageNumberStart { get; set; }
+    /// <summary>w:pgNumType@w:fmt：本节页码显示格式（decimal/lowerRoman/upperRoman/lowerLetter/upperLetter 等），缺省 decimal。</summary>
+    public string PageNumberFormat { get; set; } = "decimal";
     /// <summary>w:docGrid@type（default/lines/linesAndChars/snapToChars）；null 表示未声明。</summary>
     public string? DocGridType { get; set; }
     /// <summary>w:docGrid@linePitch（twips 转 pt）：行网格每格的纵向间距；0 表示未声明。</summary>
@@ -309,6 +338,8 @@ internal sealed class DocumentModel
     public required StyleSheet Styles { get; init; }
     public required NumberingModel Numbering { get; init; }
     public required Dictionary<string, HeaderFooterModel> HeaderFooters { get; init; }
+    /// <summary>word/fontTable.xml 的 w:name → w:altName 字体别名，供 FontResolver 就近回退。</summary>
+    public Dictionary<string, string> FontAliases { get; init; } = new(StringComparer.OrdinalIgnoreCase);
     public required Dictionary<int, NoteModel> Footnotes { get; init; }
     public required Dictionary<int, NoteModel> Endnotes { get; init; }
     public required NoteSettings Notes { get; init; }

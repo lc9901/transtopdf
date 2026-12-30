@@ -45,7 +45,7 @@ internal sealed partial class LayoutEngine
                     ref contentLeft, ref contentWidth, ref colWidths);
             }
 
-            DrawTableRow(row, contentLeft, topY, rowHeight, colWidths, table.Properties,
+            DrawTableRow(table, row, contentLeft, topY, rowHeight, colWidths,
                 rowIndex, rowIndex == table.Rows.Count - 1, section, contentBottom);
             topY += rowHeight;
         }
@@ -69,7 +69,7 @@ internal sealed partial class LayoutEngine
         foreach (var header in headerRows)
         {
             double headerHeight = MeasureRowHeight(header, colWidths, props, section);
-            DrawTableRow(header, contentLeft, topY, headerHeight, colWidths, props,
+            DrawTableRow(table, header, contentLeft, topY, headerHeight, colWidths,
                 rowIndex: 0, isLastRow: false, section, contentBottom);
             topY += headerHeight;
         }
@@ -110,10 +110,10 @@ internal sealed partial class LayoutEngine
     private static double RowBorderAllowance(TableProperties props)
     {
         // 优先用内部横线（行间相邻共用），单行表无内部横线时取上下外框
-        if (props.Borders.InsideH.Present) return props.Borders.InsideH.Width;
+        if (props.Borders.InsideH is { Present: true } insideH) return insideH.Width;
         double w = 0;
-        if (props.Borders.Top.Present) w = Math.Max(w, props.Borders.Top.Width);
-        if (props.Borders.Bottom.Present) w = Math.Max(w, props.Borders.Bottom.Width);
+        if (props.Borders.Top is { Present: true } top) w = Math.Max(w, top.Width);
+        if (props.Borders.Bottom is { Present: true } bottom) w = Math.Max(w, bottom.Width);
         return w;
     }
 
@@ -170,17 +170,18 @@ internal sealed partial class LayoutEngine
     }
 
     private void DrawTableRow(
+        TableNode table,
         TableRowNode row,
         double x,
         double topY,
         double rowHeight,
         double[] colWidths,
-        TableProperties props,
         int rowIndex,
         bool isLastRow,
         SectionModel section,
         double contentBottom)
     {
+        var props = table.Properties;
         var page = CurrentPage;
         int col = 0;
         for (int ci = 0; ci < row.Cells.Count && col < colWidths.Length; ci++)
@@ -194,17 +195,28 @@ internal sealed partial class LayoutEngine
             double mt = cell.MarginTop ?? props.CellMarginTop;
             double mb = cell.MarginBottom ?? props.CellMarginBottom;
 
-            if (cell.Shading.HasValue)
+            // w:vMerge 纵向合并区：底纹与左右边框沿合并区连续，内部横线不画，内容只在起始格绘制一次
+            int restartRow = cell.IsVMergeContinue ? FindVMergeRestartRow(table, rowIndex, col) : rowIndex;
+            var restartCell = restartRow != rowIndex ? CellAt(table.Rows[restartRow], col) : null;
+            // mergeDown 仅表示「下一行仍是同列续格」，决定是否抑制当前格底边；
+            // 续格自身的顶边由 IsVMergeContinue 单独抑制，合并区末行底边必须正常绘制。
+            bool mergeDown = IsVMergeContinueAt(table, rowIndex, col);
+            var shading = cell.Shading ?? restartCell?.Shading;
+            if (shading.HasValue)
             {
                 page.Commands.Add(new DrawRectangleCommand(
                     cellX, page.Height - (topY + rowHeight), w, rowHeight,
-                    cell.Shading, null, 0));
+                    shading, null, 0));
             }
 
-            var topBorder = cell.Borders?.Top ?? (rowIndex == 0 ? props.Borders.Top : props.Borders.InsideH);
-            var bottomBorder = cell.Borders?.Bottom ?? (isLastRow ? props.Borders.Bottom : props.Borders.InsideH);
-            var leftBorder = cell.Borders?.Left ?? (ci == 0 ? props.Borders.Left : props.Borders.InsideV);
-            var rightBorder = cell.Borders?.Right ?? (ci == row.Cells.Count - 1 ? props.Borders.Right : props.Borders.InsideV);
+            var topBorder = cell.IsVMergeContinue ? null
+                : cell.Borders?.Top ?? (rowIndex == 0 ? props.Borders.Top : props.Borders.InsideH);
+            var bottomBorder = mergeDown ? null
+                : cell.Borders?.Bottom ?? (isLastRow ? props.Borders.Bottom : props.Borders.InsideH);
+            var leftBorder = cell.Borders?.Left ?? restartCell?.Borders?.Left
+                ?? (col == 0 ? props.Borders.Left : props.Borders.InsideV);
+            var rightBorder = cell.Borders?.Right ?? restartCell?.Borders?.Right
+                ?? (col + span >= colWidths.Length ? props.Borders.Right : props.Borders.InsideV);
 
             DrawBorder(page, cellX, topY, cellX + w, topY, topBorder);
             DrawBorder(page, cellX, topY + rowHeight, cellX + w, topY + rowHeight, bottomBorder);
@@ -230,9 +242,33 @@ internal sealed partial class LayoutEngine
         }
     }
 
-    private static void DrawBorder(PageBuilder page, double x1, double topY1, double x2, double topY2, BorderInfo border)
+    /// <summary>按网格列号定位一行中的单元格（考虑 gridSpan）。</summary>
+    private static TableCellNode? CellAt(TableRowNode row, int targetCol)
     {
-        if (!border.Present) return;
+        int col = 0;
+        foreach (var cell in row.Cells)
+        {
+            int span = Math.Max(1, cell.GridSpan);
+            if (col <= targetCol && targetCol < col + span) return cell;
+            col += span;
+        }
+        return null;
+    }
+
+    private static bool IsVMergeContinueAt(TableNode table, int rowIndex, int targetCol)
+        => rowIndex + 1 < table.Rows.Count
+           && CellAt(table.Rows[rowIndex + 1], targetCol)?.IsVMergeContinue == true;
+
+    private static int FindVMergeRestartRow(TableNode table, int rowIndex, int targetCol)
+    {
+        int r = rowIndex;
+        while (r > 0 && CellAt(table.Rows[r], targetCol)?.IsVMergeContinue == true) r--;
+        return r;
+    }
+
+    private static void DrawBorder(PageBuilder page, double x1, double topY1, double x2, double topY2, BorderInfo? border)
+    {
+        if (border is not { Present: true }) return;
         page.Commands.Add(new DrawLineCommand(
             x1, page.Height - topY1, x2, page.Height - topY2, border.Color, border.Width));
     }
@@ -571,8 +607,8 @@ internal sealed partial class LayoutEngine
             // 片段在分页/分栏处切开：续段不画上边框、非末段不画下边框（与 Word 行内分页的开口外观一致）
             var topBorder = cell.Borders?.Top ?? (rowIndex == 0 ? props.Borders.Top : props.Borders.InsideH);
             var bottomBorder = cell.Borders?.Bottom ?? (isLastRow ? props.Borders.Bottom : props.Borders.InsideH);
-            var leftBorder = cell.Borders?.Left ?? (ci == 0 ? props.Borders.Left : props.Borders.InsideV);
-            var rightBorder = cell.Borders?.Right ?? (ci == row.Cells.Count - 1 ? props.Borders.Right : props.Borders.InsideV);
+            var leftBorder = cell.Borders?.Left ?? (col == 0 ? props.Borders.Left : props.Borders.InsideV);
+            var rightBorder = cell.Borders?.Right ?? (col + span >= colWidths.Length ? props.Borders.Right : props.Borders.InsideV);
 
             if (isFirstFragment)
                 DrawBorder(page, cellX, topY, cellX + w, topY, topBorder);

@@ -354,4 +354,125 @@ public sealed class FontResolutionTests
         DocxConverter.Convert(docx, pdf);
         Assert.DoesNotContain("1 0 0.213 1", ExtractContentStreams(pdf.ToArray()));
     }
+
+    [Fact]
+    public void ResolveBold_SyntheticFlagOnlyWhenFontLacksBoldGlyphs()
+    {
+        using var resolver = new FontResolver(new ConversionOptions());
+
+        // 字体自带粗体变体：使用粗体文件，不再合成描边
+        FontSource arialBold = resolver.Resolve("Arial", bold: true);
+        Assert.Equal("Arial-BoldMT", PsName(arialBold));
+        Assert.False(arialBold.SyntheticBold);
+        FontSource yaheiBold = resolver.Resolve("微软雅黑", bold: true);
+        Assert.Equal("MicrosoftYaHei-Bold", PsName(yaheiBold));
+        Assert.False(yaheiBold.SyntheticBold);
+
+        // SimHei / 宋体没有粗体变体：请求粗体回落到常规文件，需合成粗体
+        FontSource simHeiBold = resolver.Resolve("SimHei", bold: true);
+        Assert.Equal("SimHei", PsName(simHeiBold));
+        Assert.True(simHeiBold.SyntheticBold);
+        FontSource simSunBold = resolver.Resolve("宋体", bold: true);
+        Assert.Equal("SimSun", PsName(simSunBold));
+        Assert.True(simSunBold.SyntheticBold);
+
+        Assert.False(resolver.Resolve("SimHei").SyntheticBold);
+    }
+
+    [Fact]
+    public void Docx_SyntheticBold_UsesFillStrokeModeAndKeepsBoldRunsSeparate()
+    {
+        // 相邻的常规与粗体 run 解析到同一字体文件（SimHei），仍不得合并为同一条绘制指令，否则粗体丢失
+        using var docx = RawDocx.Build(
+            "<w:p><w:r><w:rPr><w:rFonts w:eastAsia=\"SimHei\"/></w:rPr><w:t>常规</w:t></w:r>" +
+            "<w:r><w:rPr><w:rFonts w:eastAsia=\"SimHei\"/><w:b/></w:rPr><w:t>加粗</w:t></w:r></w:p>");
+        var texts = LayoutDocx(docx);
+        DrawTextCommand plain = Assert.Single(texts, t => t.Text == "常规");
+        DrawTextCommand bold = Assert.Single(texts, t => t.Text == "加粗");
+        Assert.False(plain.Font.SyntheticBold);
+        Assert.True(bold.Font.SyntheticBold);
+
+        docx.Position = 0;
+        using var pdf = new MemoryStream();
+        DocxConverter.Convert(docx, pdf);
+        string content = ExtractContentStreams(pdf.ToArray());
+        Assert.Contains("q\nBT", content); // 合成粗体块用 q/Q 包裹以恢复 Tr 与线宽
+        Assert.Contains("2 Tr", content);  // 文本渲染模式 2：填充+描边
+        Assert.Contains("ET\nQ", content);
+        string extracted = PdfiumHelper.ExtractTextWithPdfium(pdf.ToArray(), out _);
+        Assert.Contains("常规", extracted);
+        Assert.Contains("加粗", extracted);
+    }
+
+    [Fact]
+    public void Docx_BoldWithRealBoldFont_DoesNotUseSyntheticStroke()
+    {
+        using var docx = RawDocx.Build(
+            "<w:p><w:r><w:rPr><w:rFonts w:ascii=\"Microsoft YaHei\" w:hAnsi=\"Microsoft YaHei\" " +
+            "w:eastAsia=\"Microsoft YaHei\"/><w:b/></w:rPr><w:t>加粗中文Bold</w:t></w:r></w:p>");
+        var texts = LayoutDocx(docx);
+        Assert.All(texts, t => Assert.False(t.Font.SyntheticBold));
+        Assert.Contains(texts, t => PsName(t.Font) == "MicrosoftYaHei-Bold");
+
+        docx.Position = 0;
+        using var pdf = new MemoryStream();
+        DocxConverter.Convert(docx, pdf);
+        Assert.DoesNotContain("2 Tr", ExtractContentStreams(pdf.ToArray()));
+    }
+
+    [Fact]
+    public void ResolveSymbol_Wingdings2Checkbox_UsesFontOrUnicodeMapping()
+    {
+        using var resolver = new FontResolver(new ConversionOptions());
+        bool wingdings2Installed = File.Exists(Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Fonts", "wingding2.ttf"));
+
+        var checkedBox = resolver.ResolveSymbol("Wingdings 2", 0xF052);
+        var emptyBox = resolver.ResolveSymbol("Wingdings 2", 0xF0A3);
+        Assert.NotNull(checkedBox);
+        Assert.NotNull(emptyBox);
+
+        // 未装 Wingdings 2 的机器上映射为 Unicode（☑ / ⬜），字形来自带该符号的系统字体
+        Assert.Equal(wingdings2Installed ? "\uF052" : "\u2611", checkedBox!.Value.Text);
+        Assert.Equal(wingdings2Installed ? "\uF0A3" : "\u2B1C", emptyBox!.Value.Text);
+        Assert.True(resolver.SupportsCodePoint(checkedBox.Value.Font, char.ConvertToUtf32(checkedBox.Value.Text, 0)));
+        Assert.True(resolver.SupportsCodePoint(emptyBox.Value.Font, char.ConvertToUtf32(emptyBox.Value.Text, 0)));
+
+        // 无映射的未知符号返回 null（调用方告警跳过，而非输出 .notdef）
+        Assert.Null(resolver.ResolveSymbol("Wingdings 2", 0x0041));
+        Assert.Null(resolver.ResolveSymbol("Some Unknown Font", 0xF999));
+    }
+
+    [Fact]
+    public void Docx_Wingdings2Boxes_RenderVisibleGlyphsAndSurviveExtraction()
+    {
+        using var docx = RawDocx.Build(
+            "<w:p><w:r><w:sym w:font=\"Wingdings 2\" w:char=\"F052\"/><w:t>已选</w:t></w:r>" +
+            "<w:r><w:sym w:font=\"Wingdings 2\" w:char=\"F0A3\"/><w:t>未选</w:t></w:r></w:p>");
+        var texts = LayoutDocx(docx);
+        Assert.DoesNotContain(texts, t => t.Glyphs.Any(g => g.GlyphId == 0));
+
+        var symbolTexts = texts.Where(t =>
+            t.Text.Contains('\uF052') || t.Text.Contains('\u2611') ||
+            t.Text.Contains('\uF0A3') || t.Text.Contains('\u2B1C')).ToList();
+        Assert.Equal(2, symbolTexts.Count);
+
+        docx.Position = 0;
+        using var pdf = new MemoryStream();
+        DocxConverter.Convert(docx, pdf);
+        string extracted = PdfiumHelper.ExtractTextWithPdfium(pdf.ToArray(), out _);
+        Assert.Contains("已选", extracted);
+        Assert.Contains("未选", extracted);
+        foreach (var symbol in symbolTexts)
+            Assert.True(extracted.IndexOf(symbol.Text, StringComparison.Ordinal) >= 0,
+                $"抽取文本应包含符号字符 {symbol.Text}，实际：{extracted}");
+    }
+
+    [Fact]
+    public void Resolve_PathLikeFamilyName_DoesNotEscapeFontDirectory()
+    {
+        using var fonts = new FontResolver(new ConversionOptions());
+        FontSource fallback = fonts.Resolve("../../../../Windows/Fonts/simfang.ttf");
+        Assert.Equal(fonts.Resolve("SimHei").Data, fallback.Data);
+    }
 }

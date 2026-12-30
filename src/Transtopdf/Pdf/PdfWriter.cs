@@ -28,6 +28,11 @@ internal sealed class PdfWriter
 
     /// <summary>合成斜体的文本矩阵斜切系数 tan(12°)，与 Word/WPS 对无斜体字形字体的倾斜角度一致量级。</summary>
     private const double SyntheticItalicSkew = 0.2126;
+    /// <summary>
+    /// 合成粗体的描边线宽相对字号的比例：PDF 描边以字形轮廓为中心向两侧各扩 w/2，
+    /// 取 0.04em（10.5pt 正文约 0.42pt）接近 Word/WPS 伪粗体的视觉增粗量。
+    /// </summary>
+    private const double SyntheticBoldStrokeRatio = 0.04;
 
     private readonly List<byte[]> _objects = new();
     private readonly Dictionary<string, FontGroup> _fontGroups = new(StringComparer.Ordinal);
@@ -532,12 +537,25 @@ internal sealed class PdfWriter
         // PDF 文本矩阵 [a b c d e f] 中 c 为 y 对 x 的耦合：c = tan(12°) ≈ 0.2126，字形顶部向右倾，
         // 基线（y=0）位置不变；TJ 字距仍沿 x 轴，文本抽取与 /ToUnicode 不受影响。
         string skew = text.Font.SyntheticItalic ? Fmt(SyntheticItalicSkew) : "0";
+        // 合成粗体：字体自身没有粗体变体（如 SimHei / SimSun / 华文仿宋）时，用文本渲染模式 2
+        // （填充+描边，ISO 32000-1 §9.3.6 表 106）模拟粗体：描边宽度取字号的固定比例，描边色与填充色一致。
+        // 用 q ... Q 包裹，使 Tr（文本状态）与线宽/RG 在命令结束后自动恢复，不污染后续文本命令。
+        bool syntheticBold = text.Font.SyntheticBold;
+        if (syntheticBold) content.Append("q\n");
         content.Append("BT\n/F").Append(group.ResourceId).Append(' ')
             .Append(Fmt(text.FontSize)).Append(" Tf\n")
             .Append(Fmt(text.Color.R / 255.0)).Append(' ')
             .Append(Fmt(text.Color.G / 255.0)).Append(' ')
-            .Append(Fmt(text.Color.B / 255.0)).Append(" rg\n")
-            .Append("1 0 ").Append(skew).Append(" 1 ")
+            .Append(Fmt(text.Color.B / 255.0)).Append(" rg\n");
+        if (syntheticBold)
+        {
+            content.Append(Fmt(text.Color.R / 255.0)).Append(' ')
+                .Append(Fmt(text.Color.G / 255.0)).Append(' ')
+                .Append(Fmt(text.Color.B / 255.0)).Append(" RG\n")
+                .Append(Fmt(text.FontSize * SyntheticBoldStrokeRatio)).Append(" w\n")
+                .Append("2 Tr\n");
+        }
+        content.Append("1 0 ").Append(skew).Append(" 1 ")
             .Append(Fmt(text.X)).Append(' ').Append(Fmt(text.BaselineY)).Append(" Tm\n[");
 
         for (int i = 0; i < text.Glyphs.Count; i++)
@@ -557,6 +575,7 @@ internal sealed class PdfWriter
             }
         }
         content.Append("] TJ\nET\n");
+        if (syntheticBold) content.Append("Q\n");
     }
 
     private static void AppendRectangle(StringBuilder content, DrawRectangleCommand rect)
