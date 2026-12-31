@@ -54,7 +54,7 @@ IR 类型全部为 `internal`，不暴露到公开 API。
 | 领域 | 规则 |
 |---|---|
 | 段落测量 | 用 HarfBuzzSharp 整形得到 glyph ID 与 advance 宽度，按行宽换行；处理 `w:tabs`、制表位与前导点 |
-| 分页约束 | `w:br type="page"`、`pageBreakBefore`、`keepNext`、`keepLines`、`cantSplit` 为硬约束 |
+| 分页约束 | `w:br type="page"`、`pageBreakBefore`、`keepNext`、`keepLines`、`cantSplit` 为硬约束；布尔开关注释：OOXML `ST_OnOff` 省略 `w:val` 为真、`w:val` 为 `0`/`false`/`off` 为假（统一 `DocxParser.ReadOnOff`），`keepNext`/`keepLines`/`pageBreakBefore` 带三态 `*Set` 使直接格式 `w:val="0"` 能取消样式继承；`tblHeader`/`cantSplit`/`titlePg`/`evenAndOddHeaders` 同理 |
 | 表格 | 先按 `tblGrid` / `tblW` 定列宽，再逐行测量；`w:tcPr/w:vAlign` 支持 top（缺省）/center/bottom：内容在行高内垂直定位，`vMerge` restart 格按合并区总高定位（超过当前页可用高度时截断，跨页合并区居中未实现）；`tblHeader` 跨页重复；`vMerge` 跨页继承；行高与单元格内边距参与分页；未设 `cantSplit` 且非 `trHeight hRule="exact"` 的行超高时按行内段落行跨页/跨栏拆分（1.11）：各单元格独立按剩余高度贪心装入完整行，片段高度取各格最大者，续页重复表头，分页/分栏处不画片段的下边框与续段的上边框，左右边框与底纹延续，末段补齐行最小高度；嵌套表格作为不可分整体随片段移动 |
 | 页眉页脚 | 按节解析 `headerReference` / `footerReference`，支持 `titlePg` 首页不同与奇偶页不同；页码域 `PAGE` / `NUMPAGES` 在布局时求值 |
 | 图片 | `wp:extent` EMU 转 pt 作为目标矩形（超宽/超高按比例缩放并参与分页）；`a:srcRect` 裁剪已实现（四边按比例放大完整图像并用 `re W n` 裁剪路径限定目标矩形），VML `cropleft` 等属性同样支持；`wp:anchor` 按 `positionH`/`positionV` 绝对定位并脱离正文流（支持 page/margin/column 及 character/paragraph/line 基准、`posOffset` 与 `align`）；VML `w:pict` + `v:imagedata` 按 `style` 宽高（支持带单位长度）解析；`mc:AlternateContent` 只取 `mc:Choice` 优先的一份 |

@@ -32,7 +32,7 @@
 | 节与页面 | `w:sectPr` | 纸型、方向、页边距、装订线、分栏 `w:cols`（`num`/`space`/`equalWidth`/`sep`/`w:col`，1.7 已实现等宽分栏）、文档网格 `w:docGrid`（`type`/`linePitch`/`charSpace`，1.9 已实现行网格吸附，字符网格未实现）、`w:pgNumType` 起始页码与页码格式（`w:fmt`，如 `lowerRoman`/`upperRoman`/`lowerLetter`/`upperLetter`/`decimal`，作用于 `PAGE` 域及 `PAGEREF` 目标页；`PAGE` 域的 `\* roman`/`\* ROMAN`/`\* ALPHABETIC`/`\* alphabetic`/`\* ARABIC` 开关优先于节格式）；`w:titlePg` 首页不同 |
 | 页眉页脚 | `headerReference` / `footerReference` | 页眉页脚内部也走同一套段落/表格/图片渲染管线；页眉实际底边超过上边距时下推正文起点（`MeasureHeaderPushedTop`）；**节未声明某类型（default/first/even）的 `headerReference`/`footerReference` 时表示「链接到前一节」，解析阶段逐类型继承前一节同类型引用；显式引用（即使指向空部件）表示断开链接** |
 | 编号列表 | `w:numPr` + `numbering.xml` | 多级编号、中文数字、项目符号、悬挂缩进 |
-| 分页与保持 | `w:br type="page"` / `w:br type="column"`、`pageBreakBefore`、`keepNext`、`keepLines` | 布局引擎硬约束，不得忽略；分页符回到新页首栏，分栏符切到下一栏（末栏则换页首栏） |
+| 分页与保持 | `w:br type="page"` / `w:br type="column"`、`pageBreakBefore`、`keepNext`、`keepLines` | 布局引擎硬约束，不得忽略；分页符回到新页首栏，分栏符切到下一栏（末栏则换页首栏）；三开关按 ST_OnOff 语义读取并由 `KeepNextSet`/`KeepLinesSet`/`PageBreakBeforeSet` 三态支持直接格式 `w:val="0"` 取消样式继承（见第 3 节硬事实 4） |
 | 制表符/符号 | `w:tab`、`w:sym`、`w:br`、`w:noBreakHyphen` | `w:tabs` 决定落点，目录前导点依赖制表位；`w:sym` 由 `SymbolNode` + `FontResolver.ResolveSymbol` 渲染（本机有 Wingdings/Wingdings 2/Webdings/Symbol 字体用原 PUA 码位；缺失时仅对 `F000–F0FF` 按映射表转 Unicode 等价字符 ⇒ ☑/⬜ 等再选 Segoe UI Symbol/MS Gothic 等含该字形的字体；无映射告警跳过，不得输出 `.notdef` 或普通字母） |
 | 段落边框 | `w:pPr/w:pBdr` | `top/bottom/left/right` 解析为 `ParagraphBorder(Present, Color, Width, Space)`（`sz`÷8=pt，`space` 夹 0..31，`val=none/nil` 无边框），默认样式 → 段落样式 → 直接 `pPr` 合并；首行上方/末行下方画横线（跨页左右竖线不连画），横线跨度为版心减去左右缩进；页眉段落的 `pBdr` 即页眉横线 |
 | 超链接/书签 | `w:hyperlink`、`w:bookmarkStart/End` | 输出 PDF 链接注释；内部 `w:anchor` 映射到书签目标 |
@@ -44,11 +44,12 @@
 | 数学公式 | `m:oMath` / `m:oMathPara` | 二期，先占位 |
 | OLE/图表/SmartArt | `w:object`、`c:chart`、`dgm:` | 降级占位图 + 明确告警 |
 
-## 3. 三个会导致渲染错误的硬事实
+## 3. 会导致渲染错误的硬事实
 
 1. **`mc:AlternateContent` 只能取一份**：同一图形常同时带 `mc:Choice`（DrawingML）与 `mc:Fallback`（VML）。优先取 `mc:Choice`；两份都渲染会导致图片/文本框重复出现。
 2. **目录渲染域缓存，不重算页码**：Word 保存时已把 `TOC` 域的结果（条目、前导点、页码、超链接）缓存在 `w:fldCharType="separate"` 与 `end` 之间。直接渲染缓存即可；只有缓存缺失或显式要求重算时才按标题样式生成。目录常包在 `w:sdt`（`docPartGallery="Table of Contents"`）里，不得把 `w:sdt` 漏读或读两遍。
 3. **页眉页脚、文本框、表格单元格都是递归内容流**：解析与布局必须能重入，不能假设只有 `w:body` 一层。
+4. **布尔开关必须按 ST_OnOff 语义读取**：省略 `w:val` 为真，`w:val` 为 `0`/`false`/`off` 为假（`DocxParser.ReadOnOff`）。**不得只看元素是否存在**——WPS 会给每个普通段落显式写出 `<w:keepNext w:val="0"/>`、`<w:keepLines w:val="0"/>`、`<w:pageBreakBefore w:val="0"/>`、`<w:widowControl w:val="0"/>`（真实样本 `手工测试文档_04.docx` 39 个段落全带），误判会把整篇文档变成每段强制分页（输出 44 页 vs 10 页）。`keepNext`/`keepLines`/`pageBreakBefore` 另带 `KeepNextSet`/`KeepLinesSet`/`PageBreakBeforeSet` 三态：直接格式 `val="0"` 必须能取消 `styles.xml` 样式继承的开关（标题样式常带 `keepNext`/`keepLines`）。`trPr` 的 `tblHeader`/`cantSplit`、`sectPr` 的 `titlePg`、`settings.xml` 的 `evenAndOddHeaders` 同样走 `ReadOnOff`。注意 `settings.xml` 必须经 `XDocument.Root` 读子元素——`XDocument.Element(name)` 只匹配根元素，直接调用会永远取不到 `evenAndOddHeaders`/`defaultTabStop`。
 
 ## 4. 安全与解析上限
 

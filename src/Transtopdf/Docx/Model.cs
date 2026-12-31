@@ -46,6 +46,12 @@ internal sealed class ParagraphProperties
     public bool KeepNext { get; set; }
     public bool KeepLines { get; set; }
     public bool PageBreakBefore { get; set; }
+    /// <summary>pPr 中是否显式出现过 w:keepNext/w:keepLines/w:pageBreakBefore。
+    /// 这些开关可写 w:val="0" 取消样式继承（WPS 会给普通段落逐个写出 val="0"），
+    /// 只看元素是否存在会把整篇文档误判为强制分页/与下段同页。</summary>
+    public bool KeepNextSet { get; set; }
+    public bool KeepLinesSet { get; set; }
+    public bool PageBreakBeforeSet { get; set; }
     /// <summary>w:snapToGrid：是否对齐文档网格；null 表示未声明（继承缺省 true）。</summary>
     public bool? SnapToGrid { get; set; }
     /// <summary>段落四边边框（w:pBdr）；null 表示未声明（沿用样式继承值，显式 w:val="none/nil" 存 Present=false 以取消继承）。</summary>

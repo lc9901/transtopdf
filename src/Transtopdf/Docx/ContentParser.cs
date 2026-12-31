@@ -735,8 +735,8 @@ internal static partial class DocxParser
             var row = new TableRowNode();
             if (tr.Element(W + "trPr") is { } trPr)
             {
-                row.IsHeader = trPr.Element(W + "tblHeader") is not null;
-                row.CantSplit = trPr.Element(W + "cantSplit") is not null;
+                row.IsHeader = DocxParser.ReadOnOff(trPr.Element(W + "tblHeader"));
+                row.CantSplit = DocxParser.ReadOnOff(trPr.Element(W + "cantSplit"));
                 if (trPr.Element(W + "trHeight") is { } h)
                 {
                     row.Height = TwipsToPt(Attr(h, "val"));

@@ -44,8 +44,10 @@ internal static partial class DocxParser
             ?? mainPart.GetPartsOfType<NumberingDefinitionsPart>().FirstOrDefault()));
         var settings = LoadPart(mainPart.DocumentSettingsPart
             ?? mainPart.GetPartsOfType<DocumentSettingsPart>().FirstOrDefault());
-        bool evenAndOdd = settings?.Element(W + "evenAndOddHeaders") is not null;
-        double defaultTabStop = TwipsToPt(Attr(settings?.Element(W + "defaultTabStop"), "val") ?? "720");
+        // XDocument.Element(name) 只匹配根元素文档节点，读取 settings 子元素必须经 Root
+        var settingsRoot = settings?.Root;
+        bool evenAndOdd = ReadOnOff(settingsRoot?.Element(W + "evenAndOddHeaders"));
+        double defaultTabStop = TwipsToPt(Attr(settingsRoot?.Element(W + "defaultTabStop"), "val") ?? "720");
 
         var noteSettings = ParseNoteSettings(settings);
         var footnotes = ParseNotes(
@@ -426,7 +428,7 @@ internal static partial class DocxParser
                 section.DocGridCharSpace = charTwips / 20.0;
         }
 
-        section.DifferentFirstPage = sectPr.Element(W + "titlePg") is not null;
+        section.DifferentFirstPage = ReadOnOff(sectPr.Element(W + "titlePg"));
         var pgNum = sectPr.Element(W + "pgNumType");
         if (pgNum is not null)
         {
@@ -667,6 +669,14 @@ internal static partial class DocxParser
         => value.Trim().ToLowerInvariant() is "1" or "true" or "on";
 
     /// <summary>
+    /// 读取 ST_OnOff 开关元素：元素缺失或 w:val 省略时为 true，w:val 为 0/false/off 时为 false。
+    /// 不能仅凭元素存在判真——WPS 会显式写出 &lt;w:pageBreakBefore w:val="0"/&gt; 等，
+    /// 误判会把普通段落当成强制分页（真实样本 手工测试文档_04.docx，39 个段落全部带 val="0"）。
+    /// </summary>
+    internal static bool ReadOnOff(XElement? element)
+        => element is not null && (Attr(element, "val") is null || IsOnOff(Attr(element, "val")!));
+
+    /// <summary>
     /// 解析单条段落边框（w:pBdr/top|bottom|left|right）：元素缺省返回 null；
     /// w:val 为 none/nil 时返回 Present=false（用于覆盖样式继承的边框）；
     /// w:sz 单位为 1/8 pt（缺省 0.5pt），w:space 为线到文字距离 pt（缺省 0），w:color 为 auto 或 6 位十六进制。
@@ -753,9 +763,21 @@ internal static partial class DocxParser
             }
         }
 
-        if (pPr.Element(W + "keepNext") is not null) target.KeepNext = true;
-        if (pPr.Element(W + "keepLines") is not null) target.KeepLines = true;
-        if (pPr.Element(W + "pageBreakBefore") is not null) target.PageBreakBefore = true;
+        if (pPr.Element(W + "keepNext") is { } keepNextElement)
+        {
+            target.KeepNextSet = true;
+            target.KeepNext = ReadOnOff(keepNextElement);
+        }
+        if (pPr.Element(W + "keepLines") is { } keepLinesElement)
+        {
+            target.KeepLinesSet = true;
+            target.KeepLines = ReadOnOff(keepLinesElement);
+        }
+        if (pPr.Element(W + "pageBreakBefore") is { } pageBreakElement)
+        {
+            target.PageBreakBeforeSet = true;
+            target.PageBreakBefore = ReadOnOff(pageBreakElement);
+        }
         if (pPr.Element(W + "outlineLvl") is { } outlineLvl &&
             int.TryParse(Attr(outlineLvl, "val"), NumberStyles.Integer, Inv, out int outlineLevel) &&
             outlineLevel >= 0 && outlineLevel <= 9)

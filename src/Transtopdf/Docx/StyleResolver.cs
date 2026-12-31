@@ -89,6 +89,9 @@ internal sealed class StyleResolver
             KeepNext = _styles.DefaultParagraph.KeepNext,
             KeepLines = _styles.DefaultParagraph.KeepLines,
             PageBreakBefore = _styles.DefaultParagraph.PageBreakBefore,
+            KeepNextSet = _styles.DefaultParagraph.KeepNextSet,
+            KeepLinesSet = _styles.DefaultParagraph.KeepLinesSet,
+            PageBreakBeforeSet = _styles.DefaultParagraph.PageBreakBeforeSet,
             SnapToGrid = _styles.DefaultParagraph.SnapToGrid,
             BorderTop = _styles.DefaultParagraph.BorderTop,
             BorderBottom = _styles.DefaultParagraph.BorderBottom,
@@ -233,9 +236,34 @@ internal sealed class StyleResolver
             target.LineSpacingSet = delta.LineSpacingSet;
         }
         if (delta.OutlineLevel.HasValue) target.OutlineLevel = delta.OutlineLevel.Value;
-        if (delta.KeepNext) target.KeepNext = true;
-        if (delta.KeepLines) target.KeepLines = true;
-        if (delta.PageBreakBefore) target.PageBreakBefore = true;
+        // 显式声明（含 w:val="0"）覆盖样式继承；未声明时仅在值为 true 时置真（兼容测试直接构造的增量）
+        if (delta.KeepNextSet)
+        {
+            target.KeepNext = delta.KeepNext;
+            target.KeepNextSet = true;
+        }
+        else if (delta.KeepNext)
+        {
+            target.KeepNext = true;
+        }
+        if (delta.KeepLinesSet)
+        {
+            target.KeepLines = delta.KeepLines;
+            target.KeepLinesSet = true;
+        }
+        else if (delta.KeepLines)
+        {
+            target.KeepLines = true;
+        }
+        if (delta.PageBreakBeforeSet)
+        {
+            target.PageBreakBefore = delta.PageBreakBefore;
+            target.PageBreakBeforeSet = true;
+        }
+        else if (delta.PageBreakBefore)
+        {
+            target.PageBreakBefore = true;
+        }
         if (delta.SnapToGrid.HasValue) target.SnapToGrid = delta.SnapToGrid;
         if (delta.BorderTop is not null) target.BorderTop = delta.BorderTop;
         if (delta.BorderBottom is not null) target.BorderBottom = delta.BorderBottom;
