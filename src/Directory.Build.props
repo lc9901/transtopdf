@@ -9,7 +9,7 @@
     <Authors>chp</Authors>
     <Company>chp</Company>
     <Copyright>Copyright (c) 2026 chp</Copyright>
-    <Version>0.2.0-preview</Version>
+    <Version>0.2.1-preview</Version>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageProjectUrl>https://github.com/lc9901/transtopdf</PackageProjectUrl>
     <RepositoryUrl>https://github.com/lc9901/transtopdf</RepositoryUrl>
